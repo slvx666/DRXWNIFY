@@ -68,6 +68,7 @@ object AudioDiagnostics {
     private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
     private const val NEWLINE = "\n"
     private const val FILE_MAX_LINES = 20_000
+    private const val LOG_FILE = "audio_log.txt"
     private val dayFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
     /** Only touched on [writer]. */
@@ -83,9 +84,18 @@ object AudioDiagnostics {
 
     fun init(context: android.content.Context) {
         if (file != null) return
-        val f = java.io.File(context.filesDir, "audio_log.txt")
+        // In the app's folder on shared storage (Android/data/<package>/files), not the private one:
+        // a release build's private files can't be read over USB, so the journal had to be sent by
+        // messenger. `adb pull /sdcard/Android/data/com.drxwnify.app/files/audio_log.txt` now works.
+        val inside = java.io.File(context.filesDir, LOG_FILE)
+        val f = runCatching { context.getExternalFilesDir(null) }.getOrNull()
+            ?.let { java.io.File(it, LOG_FILE) } ?: inside
         writer.execute {
             runCatching {
+                if (f != inside && inside.exists()) {
+                    if (!f.exists()) inside.copyTo(f)
+                    inside.delete()
+                }
                 trim(f)
                 val kept = f.readLines().takeLast(MAX_LINES)
                 synchronized(this) { _lines.value = (kept + _lines.value).takeLast(MAX_LINES) }

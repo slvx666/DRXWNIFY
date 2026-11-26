@@ -6702,6 +6702,16 @@ class MusicService :
         if (fullMs < 60_000L || fullMs - endedAt < 15_000L || endedAt > fullMs * 0.93) return
         if (mediaId.startsWith("local:")) return
         val title = item.mediaMetadata.title?.toString().orEmpty()
+        // Sound right up to the file's own length: the copy is whole, the recording is just shorter
+        // than the catalog says (Gore. – "Wrath": 3:59 everywhere, 4:33 on Spotify). Going back for
+        // the "missing" end found the same 3:59 elsewhere — 8.7 s of silence for audio that doesn't
+        // exist. Only an end before the file's own length is a broken copy.
+        if (declaredMs > 0L && declaredMs - endedAt < 2_000L) {
+            AudioDiagnostics.info(
+                "'$title' played to the end of its file (${clock(declaredMs)}); the catalog's ${clock(catalogMs)} is another edit — on to the next track",
+            )
+            return
+        }
         AudioDiagnostics.warn(
             "'$title' ran out at ${clock(endedAt)} of ${clock(declaredMs)} (catalog ${clock(catalogMs)}, ${audioOrigin(mediaId)})",
         )
