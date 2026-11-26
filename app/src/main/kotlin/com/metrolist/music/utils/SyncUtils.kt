@@ -1307,9 +1307,12 @@ class SyncUtils @Inject constructor(
                 }
                 remoteTracks += page.items.map { it.track }
                 total = page.total
-                offset += page.items.size
+                // A page can come back short in the middle of the list (Spotify's own fetchLibraryTracks
+                // leaves out tracks it no longer has data for): it is not the end. Stopping there took
+                // everything after it for unliked on Spotify.
+                offset += pageSize
                 pages++
-                if (page.items.size < pageSize || offset >= total) break
+                if (page.items.isEmpty() || offset >= total) break
                 if (pages >= maxPages) {
                     Timber.w("Spotify likes sync truncated at $offset of $total")
                     truncated = true
@@ -1317,6 +1320,14 @@ class SyncUtils @Inject constructor(
                 }
             }
             Timber.d("Spotify likes: fetched ${remoteTracks.size} of $total tracks")
+            // Far fewer than Spotify counts (a page failed to parse, a cut list): nothing is taken for
+            // unliked on Spotify this time (copies of one track are still cleared). A few short are
+            // the tracks Spotify itself has no data for any more, every time: they would block it forever.
+            val unread = total - remoteTracks.distinctBy { it.id }.size
+            if (unread > maxOf(20, total / 50)) {
+                Timber.w("Spotify likes: $unread of $total not read, nothing unliked as removed")
+                truncated = true
+            }
 
             // 2. Resolve to YouTube via the mapper, in parallel but bounded so
             //    we don't flood YouTube search with hundreds of concurrent calls.
