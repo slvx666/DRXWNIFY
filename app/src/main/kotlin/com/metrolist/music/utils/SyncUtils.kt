@@ -140,6 +140,9 @@ class SyncUtils @Inject constructor(
         private const val MAX_RETRIES = 3
         private const val INITIAL_RETRY_DELAY_MS = 1000L
         private const val DB_OPERATION_DELAY_MS = 50L
+
+        /** A like made here this recently may not be on Spotify yet: the likes sync doesn't take it back. */
+        private const val RECENT_LIKE_MINUTES = 15L
     }
     private fun markPlaylistModifying(playlistId: String) {
         playlistsBeingModified.getOrPut(playlistId) { AtomicInteger(0) }.incrementAndGet()
@@ -229,6 +232,20 @@ class SyncUtils @Inject constructor(
     private fun likeKey(artist: String, title: String): String =
         artist.lowercase().filter { it.isLetterOrDigit() } + "|" +
             title.lowercase().substringBefore(" (").substringBefore(" - ").filter { it.isLetterOrDigit() }
+
+    /**
+     * The Spotify track id a liked row's own id names: "mfb:<id>" (a track whose audio came from
+     * another source) or the old "spotify:<id>" rows. Null for YouTube ids (they go through
+     * spotify_match), source tracks ("mfb:src:…") and other catalogs ("mfb:ym_…").
+     */
+    private fun likedSpotifyIdOf(id: String): String? {
+        val candidate = when {
+            id.startsWith(com.metrolist.music.resolver.FallbackIds.PREFIX) -> id.removePrefix(com.metrolist.music.resolver.FallbackIds.PREFIX)
+            id.startsWith("spotify:") -> id.substringAfterLast(':')
+            else -> return null
+        }
+        return candidate.takeIf { it.length == 22 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' } }
+    }
 
     /** A YouTube video id (11 chars of [A-Za-z0-9_-]): what YouTube's own lists can hold. */
     private fun isYouTubeVideoId(id: String): Boolean =
@@ -1352,17 +1369,51 @@ class SyncUtils @Inject constructor(
 
             val now = LocalDateTime.now()
 
+            // One Spotify track, one like. A track's local id is whatever its audio was found as
+            // that time: its YouTube video, or "mfb:<spotify id>" when another source won (quality
+            // mode, YouTube off without a VPN). Every sync liked the id it got and kept the old one,
+            // so 323 of 2315 likes were second copies (2026-11-26). Each liked row is put back to
+            // its Spotify id; the id resolved now is kept (with the oldest like date of its copies,
+            // so the list keeps its order), the other copies go. One not resolved this time keeps
+            // the copy the ledger knows, else the oldest.
+            val resolvedSpotifyOf = resolved.associate { it.metadata.id to it.track.id }
+            val keptFor = resolved.associateTo(HashMap<String, String>()) { it.track.id to it.metadata.id }
             val stale = HashSet<String>()
+            val oldestLike = HashMap<String, LocalDateTime>()
+            localLiked
+                .mapNotNull { song ->
+                    val spotifyId = resolvedSpotifyOf[song.id] ?: likedSpotifyIdOf(song.id) ?: matchByYtId[song.id]?.spotifyId
+                    spotifyId?.let { it to song }
+                }
+                .groupBy({ it.first }, { it.second })
+                .forEach { (spotifyId, rows) ->
+                    val keep = keptFor[spotifyId]
+                        ?: rows.firstOrNull { it.id == ledger[spotifyId] }?.id
+                        ?: rows.minByOrNull { it.song.likedDate ?: now }!!.id
+                    // Gone from Spotify (mfb: copies were never unliked before: they have no match row).
+                    // Not a like made here a moment ago: it may not have reached Spotify yet.
+                    if (!truncated && spotifyId !in remoteIds) {
+                        rows.filter { (it.song.likedDate ?: now) < now.minusMinutes(RECENT_LIKE_MINUTES) }.forEach { stale += it.id }
+                        return@forEach
+                    }
+                    keptFor[spotifyId] = keep
+                    rows.filter { it.id != keep }.forEach { stale += it.id }
+                    rows.mapNotNull { it.song.likedDate }.minOrNull()?.let { oldestLike[spotifyId] = it }
+                }
+            Timber.d("Spotify likes: ${stale.size} copies or removed tracks to unlike")
+
             database.withTransaction {
                 // 3a. Mark resolved tracks as liked (insert if missing, update otherwise)
                 resolved.forEachIndexed { index, r ->
                     try {
-                        val timestamp = now.minusSeconds(index.toLong())
+                        val timestamp = oldestLike[r.track.id] ?: now.minusSeconds(index.toLong())
                         val existing = existingByYtId[r.metadata.id]
                         if (existing == null) {
                             insert(r.metadata) { it.copy(liked = true, likedDate = timestamp) }
                         } else if (!existing.song.liked) {
                             update(existing.song.copy(liked = true, likedDate = timestamp))
+                        } else if (existing.song.likedDate != timestamp && oldestLike[r.track.id] != null) {
+                            update(existing.song.copy(likedDate = timestamp))
                         }
                     } catch (e: Exception) {
                         Timber.e(e, "Failed to apply Spotify like for ${r.track.id}")
