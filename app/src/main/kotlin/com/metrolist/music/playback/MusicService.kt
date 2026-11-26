@@ -1360,6 +1360,7 @@ class MusicService :
                 audioFocusVolumeMultiplier.value = 1f
                 wasPlayingBeforeAudioFocusLoss = player.isPlaying
                 if (player.isPlaying) {
+                    pauseCause = "another app took the sound for good (video, call, voice assistant) — not resumed by itself"
                     player.pause()
                 }
                 abandonAudioFocus()
@@ -1371,6 +1372,7 @@ class MusicService :
                 audioFocusVolumeMultiplier.value = 1f
                 wasPlayingBeforeAudioFocusLoss = player.isPlaying
                 if (player.isPlaying) {
+                    pauseCause = "another app took the sound for a moment — resumes when it gives it back"
                     player.pause()
                 }
                 lastAudioFocusState = focusChange
@@ -1536,11 +1538,13 @@ class MusicService :
             return
         }
 
+        pauseCause = "too many playback errors in a row"
         player.pause()
         consecutivePlaybackErr = 0
     }
 
     private fun stopOnError() {
+        pauseCause = "playback error at the end of the queue"
         player.pause()
     }
 
@@ -3048,6 +3052,7 @@ class MusicService :
             }
             if (player.currentMediaItem?.mediaId != current.mediaId) return@launch
             // Nothing playable: stop here rather than play it.
+            pauseCause = "nothing playable left in the queue"
             player.pause()
         }
     }
@@ -3291,6 +3296,30 @@ class MusicService :
         }
     }
 
+    /** Set right before the app pauses the player itself, so the journal says why: see [notePlayPause]. */
+    @Volatile
+    private var pauseCause: String? = null
+
+    /**
+     * Every pause and resume goes in the journal with its cause. Without it a night's "the music
+     * stopped" left nothing to go on: YouTube taking the sound at 21:49 was only found in Android's
+     * own audio history. The app's own pauses come as user requests, hence [pauseCause].
+     */
+    private fun notePlayPause(playWhenReady: Boolean, reason: Int) {
+        val title = player.currentMediaItem?.mediaMetadata?.title ?: "?"
+        val at = clock(player.currentPosition.coerceAtLeast(0L))
+        val cause = pauseCause.also { pauseCause = null }
+        val why = when (reason) {
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "headphones/Bluetooth disconnected"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "another app took the sound"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM -> "end of track (sleep timer / pause at end)"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "remote (cast / another device)"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG -> "suppressed too long"
+            else -> cause ?: if (playWhenReady) "play pressed (app, notification or headset)" else "pause pressed (app, notification or headset)"
+        }
+        AudioDiagnostics.info("${if (playWhenReady) "resumed" else "PAUSED"} '$title' at $at — $why")
+    }
+
     override fun onPlayWhenReadyChanged(
         playWhenReady: Boolean,
         reason: Int,
@@ -3300,6 +3329,8 @@ class MusicService :
             player.pause()
             return
         }
+
+        notePlayPause(playWhenReady, reason)
 
         if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
             if (playWhenReady) {
@@ -4097,6 +4128,7 @@ class MusicService :
             scope.launch {
                 try {
                     // Pause playback immediately to stop the renderer
+                    pauseCause = "audio output error — retrying"
                     player.pause()
                     Timber.tag(TAG).d("Paused playback due to AudioTrack error")
 
@@ -4310,6 +4342,7 @@ class MusicService :
             if (player.isPlaying) {
                 wasPlayingBeforeVolumeMute = true
                 isPausedByVolumeMute = true
+                pauseCause = "volume turned to zero"
                 player.pause()
             }
         } else if (volume > 0 && !muted) {
@@ -6028,7 +6061,12 @@ class MusicService :
 
             MusicWidgetReceiver.ACTION_PLAY_PAUSE -> {
                 if (playerInitialized.value) {
-                    if (player.isPlaying) player.pause() else player.play()
+                    if (player.isPlaying) {
+                        pauseCause = "widget button"
+                        player.pause()
+                    } else {
+                        player.play()
+                    }
                     updateWidgetUI(player.isPlaying)
                 }
             }

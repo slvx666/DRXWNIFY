@@ -165,6 +165,8 @@ class SleepTimer(
         fadeOutEnabled = false
         triggerTime = -1L
         updateVolumeMultiplier(1f)
+        // The pause itself is journaled as a press: this line before it says it was the timer.
+        com.metrolist.music.resolver.AudioDiagnostics.info("sleep timer ran out — pausing")
         player.pause()
     }
 
