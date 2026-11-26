@@ -1372,11 +1372,14 @@ class SyncUtils @Inject constructor(
             // resolved, in a single indexed query, instead of one reverse lookup per
             // song inside the transaction (previously an N+1 over the match table).
             val unlikeCandidateIds = localLiked.map { it.id }.filter { it !in resolvedYtIds }
-            val matchByYtId = if (unlikeCandidateIds.isEmpty()) {
+            // One video can stand for two Spotify tracks (a single and the same song on its album: 102
+            // such videos on the owner's phone, 2026-11-26). A row is Spotify's while any of them is.
+            val spotifyIdsByYtId = if (unlikeCandidateIds.isEmpty()) {
                 emptyMap()
             } else {
-                database.getSpotifyMatchesByYouTubeIds(unlikeCandidateIds).associateBy { it.youtubeId }
+                database.getSpotifyMatchesByYouTubeIds(unlikeCandidateIds).groupBy({ it.youtubeId }, { it.spotifyId })
             }
+            val matchByYtId = spotifyIdsByYtId.mapValues { (_, ids) -> ids.firstOrNull { it in remoteIds } ?: ids.first() }
 
             val now = LocalDateTime.now()
 
@@ -1393,7 +1396,7 @@ class SyncUtils @Inject constructor(
             val oldestLike = HashMap<String, LocalDateTime>()
             localLiked
                 .mapNotNull { song ->
-                    val spotifyId = resolvedSpotifyOf[song.id] ?: likedSpotifyIdOf(song.id) ?: matchByYtId[song.id]?.spotifyId
+                    val spotifyId = resolvedSpotifyOf[song.id] ?: likedSpotifyIdOf(song.id) ?: matchByYtId[song.id]
                     spotifyId?.let { it to song }
                 }
                 .groupBy({ it.first }, { it.second })
@@ -1444,8 +1447,8 @@ class SyncUtils @Inject constructor(
                 if (!truncated) {
                     localLiked.forEach { song ->
                         if (song.id in resolvedYtIds) return@forEach
-                        val match = matchByYtId[song.id] ?: return@forEach
-                        if (match.spotifyId !in resolvedSpotifyIds && match.spotifyId !in remoteIds) stale += song.id
+                        val matched = matchByYtId[song.id] ?: return@forEach
+                        if (matched !in resolvedSpotifyIds && matched !in remoteIds) stale += song.id
                     }
                     ledger.forEach { (spotifyId, localId) ->
                         if (localId in resolvedYtIds) return@forEach
