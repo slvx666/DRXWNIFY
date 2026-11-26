@@ -62,7 +62,7 @@ object AppLogs {
         appendLine(crashes(context).ifBlank { "(none saved)" })
         appendLine()
         appendLine("===== Audio and playback journal =====")
-        appendLine(AudioDiagnostics.asText().ifBlank { "(empty)" })
+        appendLine(AudioDiagnostics.fullText().ifBlank { "(empty)" })
         appendLine()
         appendLine("===== System log of this run =====")
         appendLine(ownLogcat())

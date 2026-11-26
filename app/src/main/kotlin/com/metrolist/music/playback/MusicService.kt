@@ -5253,7 +5253,7 @@ class MusicService :
             // through the audio fallback engine, which also switches provider when one fails.
             if (FallbackIds.isFallbackId(mediaId)) {
                 return@Factory resolveFallbackDataSpec(dataSpec, mediaId, shouldBypassCache, youtubeRescue = false)
-                    ?: throw offlineOr(mediaId, null) ?: NoAudioSourceException(getString(R.string.error_no_audio_source))
+                    ?: throw offlineOr(mediaId, null) ?: noAudioSource(mediaId)
             }
 
             // A YouTube id that an earlier open already had to rescue from another provider (YouTube
@@ -5647,6 +5647,26 @@ class MusicService :
     /** Thrown when no audio source has the track: not retried (see [createMediaSourceFactory]). */
     private class NoAudioSourceException(message: String) :
         DataSourceException(message, null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
+
+    /**
+     * No source has [mediaId]. When the player was only preparing it ahead (the next track, while
+     * the current one plays), it leaves the queue at once: otherwise the player reached it, failed
+     * and only then skipped — "Eye Contact": known missing two minutes ahead, then 3.5 s of silence
+     * between two tracks, the one after it not prepared either.
+     */
+    private fun noAudioSource(mediaId: String): NoAudioSourceException {
+        scope.launch(Dispatchers.Main) {
+            val current = player.currentMediaItemIndex
+            // Not "after the current one": with shuffle or repeat-all the next track may sit before it.
+            val index = (0 until player.mediaItemCount).firstOrNull { i ->
+                i != current && player.getMediaItemAt(i).mediaId == mediaId
+            } ?: return@launch
+            val title = player.getMediaItemAt(index).mediaMetadata.title
+            AudioDiagnostics.info("'$title' has no source — taken out of the queue before its turn")
+            player.removeMediaItem(index)
+        }
+        return NoAudioSourceException(getString(R.string.error_no_audio_source))
+    }
 
     private fun isNoAudioSource(error: Throwable?): Boolean =
         generateSequence(error) { it.cause }.take(8).any { it is NoAudioSourceException }
@@ -6485,10 +6505,27 @@ class MusicService :
     ) {
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
             scheduleCrossfade()
+            noteTrackLeft(oldPosition, newPosition)
         }
         if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
             recoverCutShortTrack(oldPosition)
         }
+    }
+
+    /**
+     * A track left for another before its end goes in the journal: a track that ran out by itself is
+     * logged by [recoverCutShortTrack], so "it broke off at 0:48" can be told apart from a skip
+     * (a button, the notification, a headset) — the journal used to show both the same way.
+     */
+    private fun noteTrackLeft(old: Player.PositionInfo, new: Player.PositionInfo) {
+        val item = old.mediaItem ?: return
+        if (old.mediaItemIndex == new.mediaItemIndex && new.mediaItem?.mediaId == item.mediaId) return
+        val catalogMs = (item.metadata?.duration ?: 0) * 1000L
+        if (old.positionMs <= 0L || (catalogMs > 0L && catalogMs - old.positionMs < 4_000L)) return
+        AudioDiagnostics.info(
+            "'${item.mediaMetadata.title}' left at ${clock(old.positionMs)} of ${clock(catalogMs)} — " +
+                "switched to '${new.mediaItem?.mediaMetadata?.title ?: "?"}' (skip or another track chosen)",
+        )
     }
 
     private val hlsClient by lazy {

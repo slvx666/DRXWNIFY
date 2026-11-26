@@ -36,35 +36,69 @@ object AudioDiagnostics {
         runCatching {
             if (level == 'W') Log.w(TAG, message) else Log.i(TAG, message)
         }
-        val line = "${timeFormat.get()!!.format(Date())} $level $message"
+        val now = Date()
+        val line = "${timeFormat.get()!!.format(now)} $level $message"
         synchronized(this) {
             val current = _lines.value
             _lines.value = if (current.size >= MAX_LINES) current.drop(current.size - MAX_LINES + 1) + line else current + line
         }
-        file?.let { f -> writer.execute { runCatching { f.appendText(line + NEWLINE) } } }
+        file?.let { f ->
+            writer.execute {
+                runCatching {
+                    // Lines carry only the time: a night's journal needs the day it turned over.
+                    val day = dayFormat.get()!!.format(now)
+                    val text = (if (day != fileDay) "----- $day -----$NEWLINE" else "") + line + NEWLINE
+                    fileDay = day
+                    f.appendText(text)
+                    fileLines += text.count { it == '\n' }
+                    if (fileLines > FILE_MAX_LINES + FILE_MAX_LINES / 4) trim(f)
+                }
+            }
+        }
     }
 
     /**
      * The journal is kept in a file as well: a slow start reported hours later used to be gone with
      * the app's process (and the system log only holds a minute), so there was nothing to look at.
+     * The screen shows the last [MAX_LINES]; the file keeps [FILE_MAX_LINES] (a night of music is
+     * ~5 000), and the shared log is the whole file — 600 lines held only the last three hours.
      */
     @Volatile
     private var file: java.io.File? = null
     private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
     private const val NEWLINE = "\n"
+    private const val FILE_MAX_LINES = 20_000
+    private val dayFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+
+    /** Only touched on [writer]. */
+    private var fileLines = 0
+    private var fileDay: String? = null
+
+    /** On [writer]: the file down to its last [FILE_MAX_LINES] lines. */
+    private fun trim(f: java.io.File) {
+        val kept = if (f.exists()) f.readLines().takeLast(FILE_MAX_LINES) else emptyList()
+        f.writeText(kept.joinToString(NEWLINE, postfix = if (kept.isEmpty()) "" else NEWLINE))
+        fileLines = kept.size
+    }
 
     fun init(context: android.content.Context) {
         if (file != null) return
         val f = java.io.File(context.filesDir, "audio_log.txt")
         writer.execute {
             runCatching {
-                val kept = if (f.exists()) f.readLines().takeLast(MAX_LINES) else emptyList()
-                // Trimmed once per start, so the file never grows past a few hundred KB.
-                f.writeText(kept.joinToString(NEWLINE, postfix = if (kept.isEmpty()) "" else NEWLINE))
+                trim(f)
+                val kept = f.readLines().takeLast(MAX_LINES)
                 synchronized(this) { _lines.value = (kept + _lines.value).takeLast(MAX_LINES) }
             }
             file = f
         }
+    }
+
+    /** The whole journal file (see [FILE_MAX_LINES]), or what is in memory when there is no file. */
+    fun fullText(): String {
+        val f = file ?: return asText()
+        return runCatching { writer.submit<String> { f.readText() }.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+            .getOrNull()?.trimEnd()?.ifBlank { null } ?: asText()
     }
 
     /** Why audio could not be found for a track — turned into a short explanation on the player cover. */
@@ -111,7 +145,13 @@ object AudioDiagnostics {
 
     fun clear() {
         synchronized(this) { _lines.value = emptyList() }
-        file?.let { f -> writer.execute { runCatching { f.writeText("") } } }
+        file?.let { f ->
+            writer.execute {
+                runCatching { f.writeText("") }
+                fileLines = 0
+                fileDay = null
+            }
+        }
     }
 
     fun asText(): String = _lines.value.joinToString("\n")
