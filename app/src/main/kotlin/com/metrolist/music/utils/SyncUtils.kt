@@ -1419,6 +1419,8 @@ class SyncUtils @Inject constructor(
             database.withTransaction {
                 // 3a. Mark resolved tracks as liked (insert if missing, update otherwise)
                 resolved.forEachIndexed { index, r ->
+                    // Unliked here a moment ago: Spotify's list read above may not know it yet.
+                    if (com.metrolist.music.playback.SpotifyLikeCache.recentChoice(r.track.id) == false) return@forEachIndexed
                     try {
                         val timestamp = oldestLike[r.track.id] ?: now.minusSeconds(index.toLong())
                         val existing = existingByYtId[r.metadata.id]

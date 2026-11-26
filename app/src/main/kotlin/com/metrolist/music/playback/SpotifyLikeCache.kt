@@ -29,8 +29,8 @@ import timber.log.Timber
  * a filled heart, and is updated optimistically when the user likes/unlikes so every screen stays in
  * sync without a round-trip.
  *
- * State is in-memory only (rebuilt per process); it queries [Spotify.tracksSaved] lazily for ids it
- * hasn't seen yet, in batches, and never re-queries a known id.
+ * Filled from the Liked Songs list the app keeps on disk, then kept current through [com.metrolist.music.catalog.LikedSongsSync]
+ * (see [loadInternal]).
  */
 object SpotifyLikeCache {
     private val _liked = MutableStateFlow<Set<String>>(emptySet())
@@ -77,8 +77,7 @@ object SpotifyLikeCache {
     private val loadMutex = Mutex()
     @Volatile private var activeLoadJob: Job? = null
     private const val REFRESH_MS = 10 * 60 * 1000L
-    private const val PAGE = 50
-    private const val MAX_TRACKS = 10_000
+    private const val RETRY_MS = 60_000L
 
     /** Titles are only kept for as many tracks as a search can sensibly look through. */
     private const val MAX_KEPT_TRACKS = 5_000
@@ -92,33 +91,66 @@ object SpotifyLikeCache {
                 loadInternal()
             }.also { activeLoadJob = it }
         }
-        job.join()
+        // With hearts to show already (the kept list), nobody waits for the account: a full read
+        // takes half a minute, and the notification waits on this when the track changes.
+        if (_liked.value.isEmpty()) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) { seedFromDisk() }
+        }
+        if (_liked.value.isEmpty()) job.join()
     }
 
+    /** The kept list lights the hearts at once, before any request (only while none are shown). */
+    private suspend fun seedFromDisk() {
+        if (_liked.value.isNotEmpty()) return
+        val account = Catalog.source?.name ?: return
+        val kept = com.metrolist.music.catalog.LikedSongsCache.get(account)?.takeIf { it.tracks.isNotEmpty() } ?: return
+        mutex.withLock { if (_liked.value.isEmpty()) publishLocked(kept.tracks) }
+    }
+
+    /**
+     * The hearts come from the whole Liked Songs list the app keeps on disk ([LikedSongsCache]), kept
+     * current by [LikedSongsSync] (one page asked when only new likes came on top). This used to page
+     * the whole account again by itself, 40 requests with no pause right while the likes sync and the
+     * background read did the same: Spotify answered 429 part-way, a page Spotify sent short (a
+     * track it has no data for) was taken for the end, and the hearts then knew only the latest few
+     * hundred likes for ten minutes — older likes showed no heart in albums (2026-11-26).
+     */
     private suspend fun loadInternal() = loadMutex.withLock {
         if (System.currentTimeMillis() - libraryLoadedAt < REFRESH_MS) return
-        val all = HashSet<String>()
-        val tracks = mutableListOf<SpotifyTrack>()
-        var offset = 0
-        while (offset < MAX_TRACKS) {
-            val page = Catalog.likedSongs(limit = PAGE, offset = offset).getOrElse { e ->
-                if (e is CancellationException) throw e
-                Timber.w(e, "SpotifyLikeCache: likedSongs page failed at offset=$offset")
-                if (all.isEmpty()) return // keep previous state; retry on next call
-                null
-            } ?: break
-            val ids = page.items.mapNotNull { it.track.id.takeIf { id -> id.isNotBlank() } }
-            all.addAll(ids)
-            if (tracks.size < MAX_KEPT_TRACKS) tracks += page.items.map { it.track }
-            offset += PAGE
-            if (page.items.size < PAGE || (page.total in 1..offset)) break
+        // Later the hearts already shown are newer than the copy on disk: it only fills an empty set.
+        seedFromDisk()
+        val fresh = runCatching { com.metrolist.music.catalog.LikedSongsSync.refresh() }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+        if (fresh == null) {
+            // Not read now (no network, 429): what is shown stays, asked again in a minute.
+            Timber.w("SpotifyLikeCache: liked songs not read, asked again soon")
+            libraryLoadedAt = System.currentTimeMillis() - REFRESH_MS + RETRY_MS
+            return
         }
-        mutex.withLock { known.clear(); known.addAll(all) }
+        publish(fresh.tracks)
+        libraryLoadedAt = System.currentTimeMillis()
+        Timber.i("SpotifyLikeCache: %d liked tracks", _liked.value.size)
+    }
+
+    private suspend fun publish(tracks: List<SpotifyTrack>) = mutex.withLock { publishLocked(tracks) }
+
+    private fun publishLocked(tracks: List<SpotifyTrack>) {
+        val all = tracks.mapNotNullTo(HashSet()) { it.id.takeIf { id -> id.isNotBlank() } }
+        known.clear()
+        known.addAll(all)
         // Likes and unlikes just made in the app win over the (lagging) account list.
         _liked.value = withRecentChoices(all)
-        _likedTracks.value = tracks
-        libraryLoadedAt = System.currentTimeMillis()
-        Timber.d("SpotifyLikeCache: loaded ${all.size} liked tracks")
+        _likedTracks.value = if (tracks.size > MAX_KEPT_TRACKS) tracks.take(MAX_KEPT_TRACKS) else tracks
+    }
+
+    /**
+     * The like or unlike made in the app in the last two minutes for [spotifyId], or null: the
+     * account's list lags behind it, so a sync that read the list just before must not undo it.
+     */
+    fun recentChoice(spotifyId: String): Boolean? {
+        val choice = recentChoices[spotifyId] ?: return null
+        return choice.first.takeIf { System.currentTimeMillis() - choice.second <= CHOICE_WINS_MS }
     }
 
     /** Optimistically reflect a like/unlike so all observing screens update immediately. */

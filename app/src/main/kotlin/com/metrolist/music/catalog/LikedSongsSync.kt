@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
 /**
@@ -41,6 +42,9 @@ object LikedSongsSync {
 
     @Volatile private var lastDone: Pair<String, Long>? = null
 
+    /** One reader at a time: the hearts' cache and this background read used to page the list at once (429). */
+    private val readMutex = kotlinx.coroutines.sync.Mutex()
+
     /** Reads the list in the background unless it is being read or was checked lately. */
     fun start(delayMs: Long = START_DELAY_MS) {
         if (job?.isActive == true) return
@@ -50,8 +54,21 @@ object LikedSongsSync {
             val account = Catalog.source?.name ?: return@launch
             lastDone?.takeIf { it.first == account && System.currentTimeMillis() - it.second < CHECK_EVERY_MS }
                 ?.let { return@launch }
-            if (!Catalog.ensureAuthenticated()) return@launch
-            val ok = try {
+            refresh()
+        }
+    }
+
+    /**
+     * Brings the kept list up to date now (nothing asked when it is fresh, one page when only new
+     * likes came on top, every page otherwise) and returns it; null when the account can't be read.
+     * What [com.metrolist.music.playback.SpotifyLikeCache] lights the hearts from.
+     */
+    suspend fun refresh(): LikedSongsCache.Cached? {
+        Catalog.awaitAccounts()
+        val account = Catalog.source?.name ?: return null
+        val ok = readMutex.withLock {
+            if (!Catalog.ensureAuthenticated()) return@withLock false
+            try {
                 sync(account)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -59,8 +76,9 @@ object LikedSongsSync {
                 Timber.w(e, "LikedSongsSync: stopped")
                 false
             }
-            if (ok) lastDone = account to System.currentTimeMillis()
         }
+        if (ok) lastDone = account to System.currentTimeMillis()
+        return if (ok) LikedSongsCache.get(account) else null
     }
 
     private suspend fun sync(account: String): Boolean {
