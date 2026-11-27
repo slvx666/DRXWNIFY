@@ -322,7 +322,7 @@ constructor(
     /** Songs liked only inside the app (see LikeTarget), for the "Local" section. */
     val localLikedPreview = database.likedSongs(SongSortType.CREATE_DATE, true)
         .map { songs ->
-            val localIds = com.metrolist.music.playback.LikeTarget.localOnlyAmong(database, songs.map { it.id })
+            val localIds = com.metrolist.music.catalog.LikedView.localAmong(database, songs)
             val local = songs.filter { it.id in localIds }
             AutoPlaylistPreview(local.size, local.take(4).mapNotNull { it.song.thumbnailUrl })
         }
@@ -331,7 +331,7 @@ constructor(
 
     // Previews (count + up to 4 cover thumbnails) for the auto-playlists so the library list shows a
     // real count and cover collage instead of a bare grey icon before you open them.
-    val likedPreview = database.likedSongs(SongSortType.CREATE_DATE, true)
+    val likedPreview = com.metrolist.music.catalog.LikedView.likedSongs(database, SongSortType.CREATE_DATE, true)
         .map { songs -> AutoPlaylistPreview(songs.size, songs.take(4).mapNotNull { it.song.thumbnailUrl }) }
         .stateIn(viewModelScope, SharingStarted.Lazily, AutoPlaylistPreview())
     val downloadedPreview = database.downloadedSongs(SongSortType.CREATE_DATE, true)
@@ -420,7 +420,7 @@ constructor(
 
     // Same previews as the Playlists tab: without them the auto-playlists in the mixed view showed
     // neither a track count nor a cover collage.
-    val likedPreview = database.likedSongs(SongSortType.CREATE_DATE, true)
+    val likedPreview = com.metrolist.music.catalog.LikedView.likedSongs(database, SongSortType.CREATE_DATE, true)
         .map { songs -> AutoPlaylistPreview(songs.size, songs.take(4).mapNotNull { it.song.thumbnailUrl }) }
         .stateIn(viewModelScope, SharingStarted.Lazily, AutoPlaylistPreview())
     val downloadedPreview = database.downloadedSongs(SongSortType.CREATE_DATE, true)

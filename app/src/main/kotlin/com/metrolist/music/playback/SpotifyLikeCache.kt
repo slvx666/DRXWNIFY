@@ -69,6 +69,77 @@ object SpotifyLikeCache {
     fun isLiked(spotifyId: String?): Boolean = spotifyId != null && _liked.value.contains(spotifyId)
 
     /**
+     * The liked tracks filed as songs ([com.metrolist.music.catalog.SongKey]): a like on a single
+     * lights the same song on its album, and the other way round — one like per song, whichever
+     * version it was given to. Set before [_liked] so a heart redrawn for a new set reads this too.
+     */
+    @Volatile private var songs: com.metrolist.music.catalog.SongKey.Index = com.metrolist.music.catalog.SongKey.Index.EMPTY
+
+    /** Versions liked in the app after the list was read: they light their song until the next read. */
+    private val notedSongs = java.util.concurrent.ConcurrentHashMap<String, Pair<String, com.metrolist.music.catalog.SongKey.Version>>()
+
+    private fun versionOf(track: SpotifyTrack): Pair<String, com.metrolist.music.catalog.SongKey.Version> =
+        com.metrolist.music.catalog.SongKey.title(track.name) to com.metrolist.music.catalog.SongKey.Version(
+            track.id, com.metrolist.music.catalog.SongKey.artists(track.artists.map { it.name }), track.durationMs / 1000,
+        )
+
+    private fun rebuildSongs(tracks: List<SpotifyTrack>) {
+        songs = com.metrolist.music.catalog.SongKey.Index(tracks.filter { it.id.isNotBlank() }.map(::versionOf) + notedSongs.values)
+    }
+
+    /**
+     * Every version of the song [title] by [artists] that is liked now ([id] itself first when it
+     * is): what a heart lights for, and what an unlike must take away so the heart goes out.
+     */
+    fun likedVersionsOf(
+        id: String?,
+        title: String,
+        artists: List<String>,
+        durationSec: Int,
+        liked: Set<String> = _liked.value,
+    ): List<String> {
+        val own = id?.takeIf { it in liked }
+        val others = songs.versionsOf(title, artists, durationSec, exceptId = id).map { it.id }.filter { it in liked }
+        return listOfNotNull(own) + others.distinct()
+    }
+
+    /** Whether [track] or another version of its song is liked; pass the collected [liked] set from a composable. */
+    fun isSongLiked(track: SpotifyTrack, liked: Set<String> = _liked.value): Boolean =
+        track.id in liked || likedVersionsOf(track.id, track.name, track.artists.map { it.name }, track.durationMs / 1000, liked).isNotEmpty()
+
+    /** [isSongLiked] for a track known by its parts (a row of the app's own list, the player). */
+    fun isSongLiked(id: String?, title: String, artists: List<String>, durationSec: Int, liked: Set<String> = _liked.value): Boolean =
+        (id != null && id in liked) || likedVersionsOf(id, title, artists, durationSec, liked).isNotEmpty()
+
+    /** A version just liked in the app: its song lights up everywhere before the list is read again. */
+    fun noteSong(id: String, title: String, artists: List<String>, durationSec: Int) {
+        if (id.isBlank()) return
+        notedSongs[id] = com.metrolist.music.catalog.SongKey.title(title) to
+            com.metrolist.music.catalog.SongKey.Version(id, com.metrolist.music.catalog.SongKey.artists(artists), durationSec)
+        rebuildSongs(_likedTracks.value)
+        // No redraw asked here: the like's own [setLiked], right after, changes the set.
+    }
+
+    /**
+     * The main account changed: its hearts are another account's. They used to stay lit for up to ten
+     * minutes after a switch (until the next read), the old account's likes on the new one's pages.
+     */
+    fun reset() {
+        synchronized(this) {
+            activeLoadJob?.cancel()
+            activeLoadJob = null
+            libraryLoadedAt = 0L
+        }
+        synchronized(known) { known.clear() }
+        recentChoices.clear()
+        notedSongs.clear()
+        songs = com.metrolist.music.catalog.SongKey.Index.EMPTY
+        _likedTracks.value = emptyList()
+        _liked.value = emptySet()
+        Timber.i("SpotifyLikeCache: main account changed, hearts read again")
+    }
+
+    /**
      * Ensures the liked-state of [spotifyIds] is loaded, querying Spotify only for ids not seen
      * before. Safe to call repeatedly (e.g. from a screen's LaunchedEffect); no-op when nothing new.
      */
@@ -104,7 +175,7 @@ object SpotifyLikeCache {
         if (_liked.value.isNotEmpty()) return
         val account = Catalog.source?.name ?: return
         val kept = com.metrolist.music.catalog.LikedSongsCache.get(account)?.takeIf { it.tracks.isNotEmpty() } ?: return
-        mutex.withLock { if (_liked.value.isEmpty()) publishLocked(kept.tracks) }
+        mutex.withLock { if (_liked.value.isEmpty() && Catalog.source?.name == account) publishLocked(kept.tracks) }
     }
 
     /**
@@ -118,6 +189,7 @@ object SpotifyLikeCache {
     private suspend fun loadInternal() = loadMutex.withLock {
         if (System.currentTimeMillis() - libraryLoadedAt < REFRESH_MS) return
         // Later the hearts already shown are newer than the copy on disk: it only fills an empty set.
+        val account = Catalog.source?.name
         seedFromDisk()
         val fresh = runCatching { com.metrolist.music.catalog.LikedSongsSync.refresh() }
             .onFailure { if (it is CancellationException) throw it }
@@ -128,6 +200,8 @@ object SpotifyLikeCache {
             libraryLoadedAt = System.currentTimeMillis() - REFRESH_MS + RETRY_MS
             return
         }
+        // Switched to another account while reading: this list is the old one's.
+        if (Catalog.source?.name != account) return
         publish(fresh.tracks)
         libraryLoadedAt = System.currentTimeMillis()
         Timber.i("SpotifyLikeCache: %d liked tracks", _liked.value.size)
@@ -137,8 +211,13 @@ object SpotifyLikeCache {
 
     private fun publishLocked(tracks: List<SpotifyTrack>) {
         val all = tracks.mapNotNullTo(HashSet()) { it.id.takeIf { id -> id.isNotBlank() } }
-        known.clear()
-        known.addAll(all)
+        synchronized(known) {
+            known.clear()
+            known.addAll(all)
+        }
+        // The list now has what was noted since the last read.
+        notedSongs.keys.removeAll(all)
+        rebuildSongs(tracks)
         // Likes and unlikes just made in the app win over the (lagging) account list.
         _liked.value = withRecentChoices(all)
         _likedTracks.value = if (tracks.size > MAX_KEPT_TRACKS) tracks.take(MAX_KEPT_TRACKS) else tracks

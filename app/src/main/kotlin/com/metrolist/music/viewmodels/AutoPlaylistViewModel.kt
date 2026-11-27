@@ -66,13 +66,15 @@ constructor(
             .flatMapLatest { (sortDesc, hideExplicit, hideVideoSongs) ->
                 val (sortType, descending) = sortDesc
                 when (playlist) {
-                    "liked" -> database.likedSongs(sortType, descending)
+                    // One row per song of the main account, and the local likes it has no version of.
+                    "liked" -> com.metrolist.music.catalog.LikedView.likedSongs(database, sortType, descending)
                         .map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
 
-                    // Liked only inside the app: tracks the account (or VK) can't take.
+                    // Liked only inside the app: tracks the account (or VK) can't take, and local
+                    // copies of songs the account has (the account's version is in Liked Songs).
                     "local_liked" -> database.likedSongs(sortType, descending)
                         .map { songs ->
-                            val localIds = com.metrolist.music.playback.LikeTarget.localOnlyAmong(database, songs.map { it.id })
+                            val localIds = com.metrolist.music.catalog.LikedView.localAmong(database, songs)
                             songs.filter { it.id in localIds }
                                 .filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs)
                         }

@@ -659,7 +659,7 @@ fun SpotifyPlaylistScreen(
 
                     val isActive = currentSpotifyId != null && currentSpotifyId == track.id
                     // A heart before the artist for liked tracks, as on an album.
-                    val trackLiked = likedTracks.contains(track.id) ||
+                    val trackLiked = com.metrolist.music.playback.SpotifyLikeCache.isSongLiked(track, likedTracks) ||
                         com.metrolist.music.playback.rememberCatalogTrackLiked(database, track.id, spotifyToYt[track.id])
                     val content: @Composable () -> Unit = {
                         com.metrolist.music.ui.component.BlockedAware(track.id) { ListItem(

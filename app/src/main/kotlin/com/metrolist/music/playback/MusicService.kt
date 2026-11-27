@@ -2527,7 +2527,12 @@ class MusicService :
         val song = currentSong.value?.song
         if (song?.isEpisode == true) return song.inLibrary != null
         val mediaId = currentMediaMetadata.value?.id ?: player.currentMetadata?.id
-        return song?.liked == true || SpotifyLikeCache.isLiked(catalogTrackIdFast(mediaId))
+        if (song?.liked == true) return true
+        val catalogId = catalogTrackIdFast(mediaId)
+        if (SpotifyLikeCache.isLiked(catalogId)) return true
+        // Another version of the song liked (the single, while the album version plays).
+        val now = currentSong.value ?: return false
+        return catalogId != null && SpotifyLikeCache.isSongLiked(catalogId, now.song.title, now.artists.map { it.name }, now.song.duration)
     }
 
     /**
@@ -2585,17 +2590,39 @@ class MusicService :
             val isCurrent = songEntity.id == (currentMediaMetadata.value?.id ?: player.currentMetadata?.id)
             if (isCurrent) currentCatalogId = songEntity.id to catalogId
 
+            val artistNames = librarySong.artists.map { a -> a.name }
+            // One like per song: the heart on the album version is lit by the liked single too, so
+            // its unlike takes every liked version away (else the heart stayed lit), never just this one.
+            // A local copy stands for the account's version found for it (LocalLikes): unliked, the
+            // song is unliked there too, as from Liked Songs.
+            val twin = if (!liked && catalogId == null) com.metrolist.music.catalog.LocalLikes.twinOf(songEntity.id) else null
+            val otherVersions = when {
+                liked -> emptyList()
+                catalogId != null ->
+                    SpotifyLikeCache.likedVersionsOf(catalogId, songEntity.title, artistNames, songEntity.duration) - catalogId
+                twin != null ->
+                    (listOf(twin) + SpotifyLikeCache.likedVersionsOf(twin, songEntity.title, artistNames, songEntity.duration)).distinct()
+                else -> emptyList()
+            }
+
             // Update the shared like cache first so every heart flips instantly.
-            if (catalogId != null) SpotifyLikeCache.setLiked(catalogId, liked)
+            if (catalogId != null) {
+                if (liked) SpotifyLikeCache.noteSong(catalogId, songEntity.title, artistNames, songEntity.duration)
+                SpotifyLikeCache.setLiked(catalogId, liked)
+            }
+            otherVersions.forEach { SpotifyLikeCache.setLiked(it, false) }
 
             // The same catalog track can have two rows (its YouTube id and its source id): an unlike
-            // clears both, else the other row kept lighting the heart up again.
-            if (!liked && catalogId != null) {
+            // clears both, else the other row kept lighting the heart up again. The same for the
+            // song's other versions, and for its local copies (the song is unliked, not one file).
+            if (!liked && (catalogId != null || otherVersions.isNotEmpty())) {
                 withContext(Dispatchers.IO) {
-                    listOfNotNull(
-                        FallbackIds.of(catalogId),
-                        runCatching { database.getSpotifyMatch(catalogId)?.youtubeId }.getOrNull(),
-                    ).filter { it != songEntity.id }.forEach { otherId ->
+                    (listOfNotNull(catalogId) + otherVersions).flatMap { version ->
+                        listOfNotNull(
+                            FallbackIds.of(version),
+                            runCatching { database.getSpotifyMatch(version)?.youtubeId }.getOrNull(),
+                        ) + com.metrolist.music.catalog.LocalLikes.localCopiesOf(version)
+                    }.distinct().filter { it != songEntity.id }.forEach { otherId ->
                         database.getSongByIdBlocking(otherId)?.song?.takeIf { it.liked }?.let {
                             database.update(it.toggleLike())
                         }
@@ -2605,7 +2632,8 @@ class MusicService :
             val song = if (songEntity.liked == liked) songEntity else songEntity.toggleLike()
             database.query {
                 update(song)
-                syncUtils.likeSong(song)
+                // The main account is told below, with the same track found there.
+                syncUtils.likeSong(song, toAccounts = false)
 
                 // Check if auto-download on like is enabled and the song is now liked
                 if (dataStore.get(AutoDownloadOnLikeKey, false) && song.liked) {
@@ -2633,6 +2661,11 @@ class MusicService :
             // A VK upload (from VK's own lists or the source search) is a VK catalog track too.
             val likeId = catalogId ?: com.metrolist.music.resolver.FallbackIds.catalogIdOf(songEntity.id)
                 ?.takeIf { it.startsWith(com.metrolist.music.catalog.VkCatalog.TRACK_PREFIX) }
+            // A like kept in the app alone is looked up in the main account's catalog right away:
+            // found, the account's version is liked there and this copy goes to "Local".
+            if (liked && catalogId == null) {
+                librarySong?.let { com.metrolist.music.catalog.LocalLikes.onLiked(it.copy(song = song)) }
+            }
             if (likeId != null) {
                 scope.launch(Dispatchers.IO) {
                     val state = com.metrolist.music.catalog.Catalog.state.value
@@ -2645,6 +2678,10 @@ class MusicService :
                         com.metrolist.music.catalog.MainAccount.LikeMode.ALL -> state.connected
                     }.distinct().filter { t ->
                         t != com.metrolist.music.constants.MetadataSource.VK || com.metrolist.music.resolver.VkMusic.likesToAccount
+                    }.filter { t ->
+                        // A VK upload's like reaches the main catalog through LocalLikes (above),
+                        // which also keeps the copy as its twin: not looked up twice.
+                        catalogId != null || t != main || t == com.metrolist.music.constants.MetadataSource.VK
                     }
                     var mainFailed = false
                     for (t in targets) {
@@ -2671,6 +2708,16 @@ class MusicService :
                     }
                     // Put the heart back so it never claims a state the main account doesn't have.
                     if (mainFailed && catalogId != null) SpotifyLikeCache.setLiked(catalogId, !liked)
+                }
+            }
+            // The song's other liked versions, on the main account (the list they came from).
+            if (otherVersions.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    for (version in otherVersions) {
+                        if (!com.metrolist.music.catalog.Catalog.canWrite(version)) continue
+                        com.metrolist.music.catalog.Catalog.removeTrack(version)
+                            .onFailure { Timber.w(it, "Unlike of the other version %s failed", version) }
+                    }
                 }
             }
 

@@ -486,7 +486,7 @@ fun SpotifyAlbumScreen(
                     downloads[com.metrolist.music.resolver.FallbackIds.of(track.id)],
                     spotifyToYt[track.id]?.let { downloads[it] },
                 )
-                val trackLiked = likedTracks.contains(track.id) ||
+                val trackLiked = com.metrolist.music.playback.SpotifyLikeCache.isSongLiked(track, likedTracks) ||
                     com.metrolist.music.playback.rememberCatalogTrackLiked(database, track.id, spotifyToYt[track.id])
                 com.metrolist.music.ui.component.BlockedAware(track.id) { ListItem(
                     title = track.name,

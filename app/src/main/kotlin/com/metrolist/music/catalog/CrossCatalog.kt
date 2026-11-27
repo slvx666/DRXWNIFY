@@ -327,6 +327,14 @@ object CrossCatalog {
     suspend fun trackIn(target: MetadataSource, title: String, artists: List<String>, durationSec: Int, album: String? = null): String? =
         if (Catalog.ensureSearchable(target)) findTrack(target, title, artists, durationSec, album).getOrNull() else null
 
+    /** [trackIn] that tells "not there" (success with null) from "didn't answer" (failure). */
+    suspend fun searchTrack(target: MetadataSource, title: String, artists: List<String>, durationSec: Int, album: String? = null): Result<String?> =
+        if (Catalog.ensureSearchable(target)) {
+            findTrack(target, title, artists, durationSec, album)
+        } else {
+            Result.failure(IllegalStateException("$target can't be searched now"))
+        }
+
     private suspend fun findTrack(
         target: MetadataSource,
         title: String,
@@ -396,7 +404,7 @@ object CrossCatalog {
     }
 
     /** Lower case, accents and punctuation folded, "(feat. …)" / "- Remastered" notes dropped. */
-    private fun normalize(text: String): String =
+    internal fun normalize(text: String): String =
         java.text.Normalizer.normalize(com.metrolist.spotify.LetterFold.fold(text.lowercase()), java.text.Normalizer.Form.NFD)
             .replace(Regex("\\p{M}+"), "")
             .replace(Regex("[(\\[].*?(feat|ft\\.|with|remaster|version|edit)[^)\\]]*[)\\]]"), " ")

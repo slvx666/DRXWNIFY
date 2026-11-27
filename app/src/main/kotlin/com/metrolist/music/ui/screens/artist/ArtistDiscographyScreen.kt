@@ -461,7 +461,7 @@ private fun ReleaseSection(
                     downloads[com.metrolist.music.resolver.FallbackIds.of(track.id)],
                     spotifyToYt[track.id]?.let { downloads[it] },
                 )
-                val liked = likedTracks.contains(track.id) ||
+                val liked = com.metrolist.music.playback.SpotifyLikeCache.isSongLiked(track, likedTracks) ||
                     com.metrolist.music.playback.rememberCatalogTrackLiked(database, track.id, spotifyToYt[track.id])
                 com.metrolist.music.ui.component.BlockedAware(track.id) {
                     com.metrolist.music.ui.component.ListItem(

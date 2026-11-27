@@ -78,7 +78,8 @@ sealed class SyncOperation {
     data object SavedPlaylists : SyncOperation()
     data object AutoSyncPlaylists : SyncOperation()
     data class SinglePlaylist(val browseId: String, val playlistId: String) : SyncOperation()
-    data class LikeSong(val song: SongEntity) : SyncOperation()
+    /** [toAccounts] false: the caller sends the like to the main account itself (the player does). */
+    data class LikeSong(val song: SongEntity, val toAccounts: Boolean = true) : SyncOperation()
     data class SubscribeChannel(val channelId: String, val subscribe: Boolean) : SyncOperation()
     data class SavePodcast(val podcastId: String, val save: Boolean) : SyncOperation()
     data class SaveEpisode(val episodeId: String, val save: Boolean, val setVideoId: String?) : SyncOperation()
@@ -203,7 +204,7 @@ class SyncUtils @Inject constructor(
             is SyncOperation.SavedPlaylists -> executeSyncSavedPlaylists()
             is SyncOperation.AutoSyncPlaylists -> executeSyncAutoSyncPlaylists()
             is SyncOperation.SinglePlaylist -> executeSyncPlaylist(operation.browseId, operation.playlistId)
-            is SyncOperation.LikeSong -> executeLikeSong(operation.song)
+            is SyncOperation.LikeSong -> executeLikeSong(operation.song, operation.toAccounts)
             is SyncOperation.SubscribeChannel -> executeSubscribeChannel(operation.channelId, operation.subscribe)
             is SyncOperation.SavePodcast -> executeSavePodcast(operation.podcastId, operation.save)
             is SyncOperation.SaveEpisode -> executeSaveEpisode(operation.episodeId, operation.save, operation.setVideoId)
@@ -335,9 +336,9 @@ class SyncUtils @Inject constructor(
         performFullSync()
     }
 
-    fun likeSong(s: SongEntity) {
+    fun likeSong(s: SongEntity, toAccounts: Boolean = true) {
         syncScope.launch {
-            syncChannel.send(SyncOperation.LikeSong(s))
+            syncChannel.send(SyncOperation.LikeSong(s, toAccounts))
         }
     }
 
@@ -650,15 +651,25 @@ class SyncUtils @Inject constructor(
         }
     }
 
-    private suspend fun executeLikeSong(s: SongEntity) = withContext(Dispatchers.IO) {
-        if (isLoggedIn()) {
+    /**
+     * Likes are kept with the main account only: YouTube's "Liked music" while no music account is
+     * linked (YouTube is the main one then), Spotify's Liked Songs while Spotify is the main account.
+     * With Yandex Music or VK as the main one neither hears of it (asked for on 2026-11-27).
+     */
+    private fun youTubeIsMain(): Boolean = !com.metrolist.music.catalog.Catalog.isActive
+
+    private fun spotifyIsMain(): Boolean =
+        com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.SPOTIFY
+
+    private suspend fun executeLikeSong(s: SongEntity, toAccounts: Boolean = true) = withContext(Dispatchers.IO) {
+        if (youTubeIsMain() && isLoggedIn()) {
             withRetry {
                 YouTube.likeVideo(s.id, s.liked)
             }.onFailure { e ->
                 Timber.e(e, "Failed to like song on YouTube: ${s.id}")
             }
         } else {
-            Timber.d("YouTube not logged in, skipping YouTube like sync for ${s.id}")
+            Timber.d("YouTube not the main account or not logged in, like not sent there: ${s.id}")
         }
 
         if (lastfmSendLikes) {
@@ -674,7 +685,9 @@ class SyncUtils @Inject constructor(
             }
         }
 
-        if (spotifySyncLikes) {
+        // The player sends its likes to the main account itself (and found the same track there);
+        // sending them here too liked every track on Spotify twice.
+        if (toAccounts && spotifySyncLikes && spotifyIsMain()) {
             try {
                 val dbSong = database.song(s.id).firstOrNull()
                 val artist = dbSong?.artists?.firstOrNull()?.name ?: ""
@@ -760,6 +773,14 @@ class SyncUtils @Inject constructor(
     private suspend fun executeSyncLikedSongs() = withContext(Dispatchers.IO) {
         if (!isLoggedIn()) {
             Timber.w("Skipping syncLikedSongs - user not logged in")
+            return@withContext
+        }
+        // "Liked music" belongs to the likes only while YouTube is the main account: beside Spotify it
+        // rewrote every like's date (the list's order jumped), unliked what YouTube Music lacked and
+        // brought back the second copies of Spotify tracks.
+        com.metrolist.music.catalog.Catalog.awaitAccounts()
+        if (!youTubeIsMain()) {
+            Timber.i("YouTube liked music not synced: another account is the main one")
             return@withContext
         }
 
@@ -1280,6 +1301,11 @@ class SyncUtils @Inject constructor(
             Timber.d("Skipping Spotify liked songs sync - bidirectional sync disabled")
             return@withContext
         }
+        com.metrolist.music.catalog.Catalog.awaitAccounts()
+        if (!spotifyIsMain()) {
+            Timber.i("Spotify likes not synced: Spotify is not the main account")
+            return@withContext
+        }
         if (!SpotifyTokenManager.ensureAuthenticated()) {
             Timber.d("Skipping Spotify liked songs sync - Spotify not authenticated")
             return@withContext
@@ -1358,7 +1384,6 @@ class SyncUtils @Inject constructor(
             val remoteIds = remoteTracks.mapTo(HashSet()) { it.id }
             val resolvedKeys = resolved.mapTo(HashSet()) { likeKey(it.track.artists.firstOrNull()?.name.orEmpty(), it.track.name) }
             val ledger = loadLikeLedger()
-            val youtubeLoggedIn = isLoggedIn()
             Timber.d("Spotify likes: resolved ${resolved.size}/${remoteTracks.size} to YouTube ids")
 
             // 3. Read local liked songs once, outside the transaction (Flow.first
@@ -1457,9 +1482,12 @@ class SyncUtils @Inject constructor(
                         if (spotifyId !in remoteIds || spotifyId in resolvedSpotifyIds) stale += localId
                     }
                 }
-                if (!youtubeLoggedIn) {
+                // (YouTube's own likes no longer come in beside Spotify, so this runs logged in too.) A
+                // video kept in "Local" beside its Spotify version (LocalLikes) is not such a leftover.
+                run {
                     localLiked.forEach { song ->
                         if (song.id in resolvedYtIds || song.id in matchByYtId || !isYouTubeVideoId(song.id)) return@forEach
+                        if (com.metrolist.music.catalog.LocalLikes.twinOf(song.id) != null) return@forEach
                         val key = likeKey(song.artists.firstOrNull()?.name.orEmpty(), song.song.title)
                         if (key in resolvedKeys) stale += song.id
                     }

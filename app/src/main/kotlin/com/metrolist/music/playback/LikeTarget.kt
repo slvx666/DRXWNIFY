@@ -122,7 +122,11 @@ fun rememberTrackLiked(database: MusicDatabase, mediaId: String?, catalogId: Str
     if (entity?.isEpisode == true) return entity.inLibrary != null
     val vkTrackId = LikeTarget.vkTrackIdOf(mediaId)
     val savedInVk = vkTrackId != null && VkMusic.likesToAccount && VkMusic.isTrackSaved(vkTrackId, vkSaved)
-    return entity?.liked == true || savedInVk || resolvedCatalogId?.let { it in likedOnAccount } == true
+    if (entity?.liked == true || savedInVk || resolvedCatalogId?.let { it in likedOnAccount } == true) return true
+    // Another version of the song liked on the account (the single, for the album's track).
+    val row = song ?: return false
+    return resolvedCatalogId != null &&
+        SpotifyLikeCache.isSongLiked(resolvedCatalogId, row.song.title, row.artists.map { it.name }, row.song.duration, likedOnAccount)
 }
 
 /** The small heart next to a liked track in a list (with the plus when it is kept in the app only). */

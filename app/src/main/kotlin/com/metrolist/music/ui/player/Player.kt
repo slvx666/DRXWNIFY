@@ -342,7 +342,11 @@ fun BottomSheetPlayer(
     LaunchedEffect(currentSpotifyLikeId) {
         currentSpotifyLikeId?.let { com.metrolist.music.playback.SpotifyLikeCache.ensureLoaded(listOf(it)) }
     }
-    val spotifyLiked = currentSpotifyLikeId != null && spotifyLikedSet.contains(currentSpotifyLikeId)
+    val spotifyLiked = currentSpotifyLikeId != null && (
+        spotifyLikedSet.contains(currentSpotifyLikeId) ||
+            com.metrolist.music.playback.SpotifyMetadataRegistry.get(mediaMetadata?.id ?: "")
+                ?.let { com.metrolist.music.playback.SpotifyLikeCache.isSongLiked(it, spotifyLikedSet) } == true
+        )
 
     val automix by playerConnection.service.automixItems.collectAsState()
     val repeatMode by playerConnection.repeatMode.collectAsState()

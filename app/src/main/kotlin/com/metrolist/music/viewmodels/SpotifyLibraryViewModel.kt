@@ -126,7 +126,8 @@ class SpotifyLibraryViewModel @Inject constructor(
     private val appCollection: StateFlow<List<SpotifyLibraryEntry>> =
         combine(
             Catalog.state,
-            database.likedSongsCount(),
+            // The same number the list shows: one per song, local copies of the account's songs left out.
+            com.metrolist.music.catalog.LikedView.count(database),
             database.albumsLiked(com.metrolist.music.constants.AlbumSortType.CREATE_DATE, true),
             // All followed artists, Spotify ones too (artistsBookmarked() keeps YouTube and local ones only).
             database.artistsBookmarkedByCreateDateAsc().map { it.reversed() },

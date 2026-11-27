@@ -118,9 +118,16 @@ object Catalog {
                 }
                 .distinctUntilChanged()
                 .collect { s ->
-                    if (s.source != _state.value.source) invalidateCaches()
+                    val before = _state.value.source
+                    val switched = stateLoaded.value && s.source != before
+                    if (s.source != before) invalidateCaches()
                     _state.value = s
                     stateLoaded.value = true
+                    // Another main account (not the first read at start): its hearts, its local twins.
+                    if (switched) {
+                        com.metrolist.music.playback.SpotifyLikeCache.reset()
+                        LocalLikes.mainChanged()
+                    }
                 }
         }
     }
