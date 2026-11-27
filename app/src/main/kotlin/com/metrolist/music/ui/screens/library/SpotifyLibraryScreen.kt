@@ -816,6 +816,7 @@ fun accountTabLabel(source: com.metrolist.music.constants.MetadataSource): Strin
     com.metrolist.music.constants.MetadataSource.SPOTIFY -> "Spotify"
     com.metrolist.music.constants.MetadataSource.YANDEX -> stringResource(R.string.yandex_tab_short)
     com.metrolist.music.constants.MetadataSource.VK -> "VK"
+    com.metrolist.music.constants.MetadataSource.YOUTUBE -> "YouTube"
 }
 
 /**
@@ -857,6 +858,7 @@ private fun likedIdOf(source: com.metrolist.music.constants.MetadataSource): Str
     com.metrolist.music.constants.MetadataSource.SPOTIFY -> com.metrolist.music.catalog.Catalog.SPOTIFY_LIKED_ID
     com.metrolist.music.constants.MetadataSource.YANDEX -> com.metrolist.yandex.YandexIds.LIKED_SONGS_ID
     com.metrolist.music.constants.MetadataSource.VK -> com.metrolist.music.catalog.VkCatalog.LIKED_SONGS_ID
+    com.metrolist.music.constants.MetadataSource.YOUTUBE -> com.metrolist.music.catalog.YtmCatalog.LIKED_SONGS_ID
 }
 
 private fun openEntry(navController: NavController, entry: SpotifyLibraryEntry, tabSource: com.metrolist.music.constants.MetadataSource? = null) {

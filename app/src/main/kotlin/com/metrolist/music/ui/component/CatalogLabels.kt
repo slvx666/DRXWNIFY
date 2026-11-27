@@ -26,18 +26,21 @@ private fun catalogSource(): MetadataSource? {
 fun likedSongsTitleRes(source: MetadataSource?): Int = when (source) {
     MetadataSource.YANDEX -> R.string.yandex_liked_songs
     MetadataSource.VK -> R.string.vk_liked_songs
+    MetadataSource.YOUTUBE -> R.string.youtube_liked_songs
     else -> R.string.spotify_liked_songs
 }
 
 fun serviceNameRes(source: MetadataSource?): Int = when (source) {
     MetadataSource.YANDEX -> R.string.yandex_music
     MetadataSource.VK -> R.string.vk_music_name
+    MetadataSource.YOUTUBE -> R.string.youtube_music
     else -> R.string.filter_spotify
 }
 
 fun serviceIconRes(source: MetadataSource?): Int = when (source) {
     MetadataSource.YANDEX -> R.drawable.yandex_music
     MetadataSource.VK -> R.drawable.vk_music
+    MetadataSource.YOUTUBE -> R.drawable.youtube_music
     else -> R.drawable.spotify
 }
 

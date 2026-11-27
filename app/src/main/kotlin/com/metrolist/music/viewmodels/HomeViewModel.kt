@@ -699,7 +699,9 @@ class HomeViewModel @Inject constructor(
         // it instead of Spotify's feed (the personal rows and "For you" stay either way).
         val vkMain = (prefs[com.metrolist.music.constants.PrimaryMetadataSourceKey]
             ?: com.metrolist.music.catalog.Catalog.source?.name) == com.metrolist.music.constants.MetadataSource.VK.name
-        val isSpotifyHome = spotifyEnabled && spotifyUseForHome && spotifyHasToken && !vkMain
+        // YouTube Music as the main account: its own home feed, as without any account.
+        val youTubeMain = com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.YOUTUBE
+        val isSpotifyHome = spotifyEnabled && spotifyUseForHome && spotifyHasToken && !vkMain && !youTubeMain
         val isSpotifyOnly = isSpotifyHome && spotifyHomeOnlyPref
         // The history-based YouTube rows stay unless the home is set to Spotify only (as before);
         // YouTube's own feed and its chips only when the home isn't Spotify's.

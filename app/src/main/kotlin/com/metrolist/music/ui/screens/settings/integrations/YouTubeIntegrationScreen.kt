@@ -49,6 +49,14 @@ fun YouTubeIntegrationScreen(navController: NavController) {
             modifier = Modifier.padding(vertical = 12.dp),
         )
         YouTubeAccountSection(navController = navController, onClose = {})
+        // Signed in: YouTube Music is a music account like the others — it can be the main one.
+        val (cookie) = com.metrolist.music.utils.rememberPreference(com.metrolist.music.constants.InnerTubeCookieKey, "")
+        if (com.metrolist.music.catalog.YtmCatalog.isSignedIn(cookie)) {
+            com.metrolist.music.ui.screens.settings.integrations.AccountCommonSettings(
+                navController,
+                com.metrolist.music.constants.MetadataSource.YOUTUBE,
+            )
+        }
         Spacer(Modifier.height(16.dp))
     }
 

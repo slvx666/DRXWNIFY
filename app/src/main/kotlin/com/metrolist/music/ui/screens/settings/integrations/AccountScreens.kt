@@ -260,7 +260,7 @@ fun AccountPageScreen(navController: NavController, service: MetadataSource) {
     val connected = when (service) {
         MetadataSource.YANDEX -> yandexToken.isNotEmpty()
         MetadataSource.VK -> vkToken.isNotEmpty()
-        MetadataSource.SPOTIFY -> true
+        MetadataSource.SPOTIFY, MetadataSource.YOUTUBE -> true
     }
     // Signed out from here: nothing left to set.
     LaunchedEffect(connected) { if (!connected) navController.navigateUp() }
@@ -276,7 +276,7 @@ fun AccountPageScreen(navController: NavController, service: MetadataSource) {
             description = when (service) {
                 MetadataSource.YANDEX -> stringResource(R.string.yandex_connected_as, yandexName.ifBlank { yandexUid })
                 MetadataSource.VK -> stringResource(R.string.vk_connected) + (vkUserId.takeIf { it.isNotEmpty() }?.let { " · id$it" } ?: "")
-                MetadataSource.SPOTIFY -> null
+                MetadataSource.SPOTIFY, MetadataSource.YOUTUBE -> null
             },
             icon = { Icon(painterResource(serviceIconRes(service)), null, tint = com.metrolist.music.ui.theme.serviceColor(service)) },
         )
@@ -304,7 +304,7 @@ fun AccountPageScreen(navController: NavController, service: MetadataSource) {
                             vkToken = ""
                             vkUserId = ""
                         }
-                        MetadataSource.SPOTIFY -> Unit
+                        MetadataSource.SPOTIFY, MetadataSource.YOUTUBE -> Unit
                     }
                     MainAccount.setTab(service, false)
                     Catalog.invalidateCaches()

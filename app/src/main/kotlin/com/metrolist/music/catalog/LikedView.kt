@@ -107,9 +107,12 @@ object LikedView {
     private fun catalogIds(database: MusicDatabase, songs: List<Song>): Map<String, String> {
         val result = HashMap<String, String>()
         val videos = ArrayList<String>()
+        // YouTube Music the main account: every video is its track there (see LikeTarget.catalogIdFast).
+        val youTubeMain = Catalog.source == MetadataSource.YOUTUBE
         for (song in songs) {
             val id = song.id
-            val own = FallbackIds.catalogIdOf(id)
+            val own = id.takeIf { youTubeMain && YtmCatalog.isVideoId(it) }
+                ?: FallbackIds.catalogIdOf(id)
                 ?: id.takeIf { it.startsWith("spotify:") }?.substringAfterLast(':')
                 ?: com.metrolist.music.playback.SpotifyMetadataRegistry.get(id)?.id?.takeIf { it.isNotBlank() }
             if (own != null) result[id] = own else videos += id

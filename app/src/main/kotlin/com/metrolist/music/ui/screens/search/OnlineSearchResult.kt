@@ -752,6 +752,7 @@ private fun SearchSourceLine(isSpotifySearch: Boolean, target: com.metrolist.mus
         when (target) {
             com.metrolist.music.constants.MetadataSource.YANDEX -> "Yandex Music"
             com.metrolist.music.constants.MetadataSource.VK -> "VK"
+            com.metrolist.music.constants.MetadataSource.YOUTUBE -> "YouTube Music"
             else -> "Spotify"
         }
     } else {

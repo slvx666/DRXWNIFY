@@ -189,6 +189,7 @@ class SpotifyLibraryViewModel @Inject constructor(
             when (source) {
                 com.metrolist.music.constants.MetadataSource.YANDEX -> com.metrolist.music.R.string.not_in_yandex
                 com.metrolist.music.constants.MetadataSource.VK -> com.metrolist.music.R.string.not_in_vk
+                com.metrolist.music.constants.MetadataSource.YOUTUBE -> com.metrolist.music.R.string.not_in_youtube
                 else -> com.metrolist.music.R.string.not_in_spotify
             },
         )

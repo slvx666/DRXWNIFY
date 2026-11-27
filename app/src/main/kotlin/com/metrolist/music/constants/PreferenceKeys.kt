@@ -272,6 +272,7 @@ enum class MetadataSource {
     SPOTIFY,
     YANDEX,
     VK,
+    YOUTUBE,
 }
 
 // Audio fallbacks: where the audio for a catalog track may come from. All enabled by default.

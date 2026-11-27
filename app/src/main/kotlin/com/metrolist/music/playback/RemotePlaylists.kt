@@ -127,6 +127,7 @@ object RemotePlaylists {
         MetadataSource.SPOTIFY -> Catalog.state.value.spotifyConnected
         MetadataSource.YANDEX -> YandexMusic.isAuthenticated()
         MetadataSource.VK -> VkCatalog.isAuthenticated
+        MetadataSource.YOUTUBE -> com.metrolist.music.catalog.YtmCatalog.isAuthenticated
     }
 
     /** Queues the app playlists [localIds] for creating in [target] (the main account by default). */
@@ -227,6 +228,7 @@ object RemotePlaylists {
         }
         MetadataSource.YANDEX -> YandexMusic.createPlaylist(title)
         MetadataSource.VK -> VkCatalog.createPlaylist(title)
+        MetadataSource.YOUTUBE -> com.metrolist.music.catalog.YtmCatalog.createPlaylist(title)
     }
 
     private suspend fun addTo(target: MetadataSource, playlistId: String, trackIds: List<String>): Result<Unit> {
@@ -244,6 +246,7 @@ object RemotePlaylists {
                 YandexMusic.addToPlaylist(playlistId, pairs).getOrThrow()
             }
             MetadataSource.VK -> VkCatalog.addToPlaylist(playlistId, trackIds)
+            MetadataSource.YOUTUBE -> com.metrolist.music.catalog.YtmCatalog.addToPlaylist(playlistId, trackIds)
         }
     }
 

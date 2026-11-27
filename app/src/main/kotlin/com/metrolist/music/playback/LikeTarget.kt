@@ -34,6 +34,8 @@ object LikeTarget {
     /** The catalog (Spotify / Yandex Music) id behind [mediaId], from memory only. */
     fun catalogIdFast(mediaId: String?): String? {
         if (mediaId.isNullOrBlank() || SourceSearch.isSourceTrack(mediaId)) return null
+        // YouTube Music the main account: a video is its own track there, whatever else it plays for.
+        if (youTubeMain() && com.metrolist.music.catalog.YtmCatalog.isVideoId(mediaId)) return mediaId
         return SpotifyMetadataRegistry.get(mediaId)?.id?.takeIf { it.isNotBlank() }
             ?: FallbackIds.catalogIdOf(mediaId)
     }
@@ -43,6 +45,9 @@ object LikeTarget {
         if (mediaId.isNullOrBlank() || SourceSearch.isSourceTrack(mediaId)) return null
         return runCatching { database.getSpotifyMatchByYouTubeId(mediaId)?.spotifyId }.getOrNull()
     }
+
+    private fun youTubeMain(): Boolean =
+        com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.YOUTUBE
 
     /** The VK track id ("owner_audio[_key]") of a VK source track, else null. */
     fun vkTrackIdOf(mediaId: String?): String? {

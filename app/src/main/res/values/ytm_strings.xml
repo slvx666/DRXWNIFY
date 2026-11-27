@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- YouTube Music as the main account (2026-11-27). -->
+    <string name="youtube_liked_songs">YouTube Music · Liked music</string>
+    <string name="not_in_youtube">Not on YouTube Music</string>
+</resources>

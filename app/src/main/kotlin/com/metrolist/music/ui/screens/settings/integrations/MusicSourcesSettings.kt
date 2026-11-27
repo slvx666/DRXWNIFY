@@ -575,6 +575,7 @@ private fun sourceName(source: MetadataSource): String = when (source) {
     MetadataSource.SPOTIFY -> "Spotify"
     MetadataSource.YANDEX -> stringResource(R.string.yandex_music)
     MetadataSource.VK -> stringResource(R.string.vk_music_name)
+    MetadataSource.YOUTUBE -> stringResource(R.string.youtube_music)
 }
 
 @Composable

@@ -58,12 +58,14 @@ object Catalog {
         val spotifyConnected: Boolean = false,
         val yandexConnected: Boolean = false,
         val vkConnected: Boolean = false,
+        val youtubeConnected: Boolean = false,
         val preferred: MetadataSource = MetadataSource.SPOTIFY,
     ) {
         fun isConnected(s: MetadataSource): Boolean = when (s) {
             MetadataSource.SPOTIFY -> spotifyConnected
             MetadataSource.YANDEX -> yandexConnected
             MetadataSource.VK -> vkConnected
+            MetadataSource.YOUTUBE -> youtubeConnected
         }
 
         /** Every linked account, Spotify first. */
@@ -111,6 +113,7 @@ object Catalog {
                         yandexConnected = yandexToken.isNotEmpty(),
                         // The user's own VK account only: the shared test account has no library.
                         vkConnected = prefs[VkAccessTokenKey].orEmpty().isNotEmpty(),
+                        youtubeConnected = YtmCatalog.isSignedIn(prefs[com.metrolist.music.constants.InnerTubeCookieKey]),
                         preferred = prefs[PrimaryMetadataSourceKey]
                             ?.let { v -> MetadataSource.entries.firstOrNull { it.name == v } }
                             ?: MetadataSource.SPOTIFY,
@@ -142,6 +145,8 @@ object Catalog {
 
     fun isVkId(id: String?): Boolean = VkCatalog.isVkId(id)
 
+    fun isYtmId(id: String?): Boolean = YtmCatalog.isYtmId(id)
+
     /** The liked songs of Spotify opened as a playlist (from Spotify's own library tab). */
     const val SPOTIFY_LIKED_ID = "sp_liked"
 
@@ -149,6 +154,7 @@ object Catalog {
     fun sourceOf(id: String?): MetadataSource = when {
         isYandexId(id) -> MetadataSource.YANDEX
         isVkId(id) -> MetadataSource.VK
+        isYtmId(id) -> MetadataSource.YOUTUBE
         else -> MetadataSource.SPOTIFY
     }
 
@@ -156,6 +162,7 @@ object Catalog {
     fun canWrite(id: String?): Boolean = when (sourceOf(id)) {
         MetadataSource.YANDEX -> YandexMusic.isAuthenticated()
         MetadataSource.VK -> _state.value.vkConnected && VkCatalog.isAuthenticated
+        MetadataSource.YOUTUBE -> YtmCatalog.isAuthenticated
         // Spotify's anonymous token (search and pages without an account) is a token too: it can't
         // write anything, so only a connected account counts.
         MetadataSource.SPOTIFY -> _state.value.spotifyConnected && Spotify.isAuthenticated()
@@ -168,6 +175,7 @@ object Catalog {
         MetadataSource.SPOTIFY -> SpotifyTokenManager.ensureAuthenticated()
         MetadataSource.YANDEX -> YandexMusic.isAuthenticated()
         MetadataSource.VK -> VkCatalog.isAuthenticated
+        MetadataSource.YOUTUBE -> YtmCatalog.isAuthenticated
         // No account: Spotify's public catalog is still open to anonymous clients, so search and
         // browsing work. Anything to do with a library stays unavailable ([noAccount]).
         null -> SpotifyTokenManager.ensurePublicAccess()
@@ -194,6 +202,7 @@ object Catalog {
             val fresh = when (sourceOf(id)) {
                 MetadataSource.YANDEX -> YandexMusic.album(id)
                 MetadataSource.VK -> VkCatalog.album(id)
+                MetadataSource.YOUTUBE -> YtmCatalog.album(id)
                 MetadataSource.SPOTIFY -> Spotify.album(id)
             }
             fresh.onSuccess { album ->
@@ -275,12 +284,14 @@ object Catalog {
     suspend fun artist(id: String): Result<SpotifyArtist> = when (sourceOf(id)) {
         MetadataSource.YANDEX -> YandexMusic.artist(id)
         MetadataSource.VK -> VkCatalog.artist(id)
+        MetadataSource.YOUTUBE -> YtmCatalog.artist(id)
         MetadataSource.SPOTIFY -> Spotify.artist(id)
     }
 
     suspend fun artistTopTracks(id: String): Result<ArtistTopTracksResponse> = when (sourceOf(id)) {
         MetadataSource.YANDEX -> YandexMusic.artistTopTracks(id)
         MetadataSource.VK -> VkCatalog.artistTopTracks(id)
+        MetadataSource.YOUTUBE -> YtmCatalog.artistTopTracks(id)
         MetadataSource.SPOTIFY -> Spotify.artistTopTracks(id)
     }
 
@@ -290,6 +301,8 @@ object Catalog {
             YandexMusic.artistAlbums(id)
         } else if (isVkId(id)) {
             VkCatalog.artistAlbums(id)
+        } else if (isYtmId(id)) {
+            YtmCatalog.artistAlbums(id)
         } else {
             runCatching {
                 // The GQL overview only carries the most recent/popular releases; the REST listing is
@@ -331,6 +344,8 @@ object Catalog {
             YandexMusic.artistAlbums(id)
         } else if (isVkId(id)) {
             VkCatalog.artistAlbums(id)
+        } else if (isYtmId(id)) {
+            YtmCatalog.artistAlbums(id)
         } else {
             Spotify.artistDiscography(id).map { d -> (listOfNotNull(d.latest) + d.albums + d.singles).distinctBy { it.id } }
         }
@@ -341,7 +356,7 @@ object Catalog {
             when (sourceOf(id)) {
                 MetadataSource.YANDEX -> YandexMusic.artistAppearsOn(id)
                 // VK has no "appears on" list.
-                MetadataSource.VK -> Result.success(emptyList())
+                MetadataSource.VK, MetadataSource.YOUTUBE -> Result.success(emptyList())
                 MetadataSource.SPOTIFY -> Spotify.artistAppearsOn(id)
             }
             )
@@ -355,18 +370,21 @@ object Catalog {
             val spotifyId = CrossCatalog.spotifyArtistByName(name) ?: return@runCatching emptyList()
             Spotify.artistRelatedArtists(spotifyId).getOrDefault(emptyList())
         }
+        MetadataSource.YOUTUBE -> YtmCatalog.relatedArtists(id)
         MetadataSource.SPOTIFY -> Spotify.artistRelatedArtists(id)
     }
 
     suspend fun getTrack(id: String): Result<SpotifyTrack> = when (sourceOf(id)) {
         MetadataSource.YANDEX -> YandexMusic.getTrack(id)
         MetadataSource.VK -> VkCatalog.getTrack(id)
+        MetadataSource.YOUTUBE -> YtmCatalog.getTrack(id)
         MetadataSource.SPOTIFY -> Spotify.getTrack(id)
     }
 
     suspend fun playlist(id: String): Result<SpotifyPlaylist> = likedAsPlaylist(id)?.let { Result.success(it) } ?: when (sourceOf(id)) {
         MetadataSource.YANDEX -> YandexMusic.playlist(id)
         MetadataSource.VK -> VkCatalog.playlist(id)
+        MetadataSource.YOUTUBE -> YtmCatalog.playlist(id)
         MetadataSource.SPOTIFY -> Spotify.playlist(id)
     }
 
@@ -399,6 +417,7 @@ object Catalog {
     private suspend fun playlistTracksById(id: String, limit: Int, offset: Int): Result<SpotifyPaging<SpotifyPlaylistTrack>> = when (sourceOf(id)) {
         MetadataSource.YANDEX -> YandexMusic.playlistTracks(id, limit, offset)
         MetadataSource.VK -> VkCatalog.playlistTracks(id, limit, offset)
+        MetadataSource.YOUTUBE -> YtmCatalog.playlistTracks(id, limit, offset)
         MetadataSource.SPOTIFY -> Spotify.playlistTracks(id, limit, offset)
     }
 
@@ -406,6 +425,7 @@ object Catalog {
         when (sourceOf(id)) {
             MetadataSource.YANDEX -> YandexMusic.setTrackLiked(id, true)
             MetadataSource.VK -> VkCatalog.saveTrack(id)
+            MetadataSource.YOUTUBE -> YtmCatalog.saveTrack(id)
             MetadataSource.SPOTIFY -> Spotify.saveTrack(id)
         }.onSuccess { invalidateCaches() }
 
@@ -413,6 +433,7 @@ object Catalog {
         when (sourceOf(id)) {
             MetadataSource.YANDEX -> YandexMusic.setTrackLiked(id, false)
             MetadataSource.VK -> VkCatalog.removeTrack(id)
+            MetadataSource.YOUTUBE -> YtmCatalog.removeTrack(id)
             MetadataSource.SPOTIFY -> Spotify.removeTrack(id)
         }
             .onSuccess {
@@ -476,11 +497,13 @@ object Catalog {
     /** Whether a Spotify playlist someone else made is in the library; null where there is no such thing. */
     suspend fun isPlaylistSaved(id: String): Result<Boolean>? = when (sourceOf(id)) {
         MetadataSource.SPOTIFY -> runCatching { id in spotifySavedPlaylistIds() }
+        MetadataSource.YOUTUBE -> YtmCatalog.isPlaylistSaved(id)
         else -> null
     }
 
     /** Puts a Spotify playlist in the library, or takes it out. */
     suspend fun setPlaylistSaved(id: String, save: Boolean): Result<Unit> {
+        if (isYtmId(id)) return YtmCatalog.setPlaylistSaved(id, save).also { invalidateCaches() }
         SpotifyTokenManager.ensureAuthenticated()
         val uris = listOf("spotify:playlist:$id")
         return (if (save) Spotify.addToLibrary(uris) else Spotify.removeFromLibrary(uris))
@@ -491,6 +514,7 @@ object Catalog {
     suspend fun isAlbumSaved(id: String): Result<Boolean> = when (sourceOf(id)) {
         MetadataSource.YANDEX -> YandexMusic.isAlbumLiked(id)
         MetadataSource.VK -> VkCatalog.isAlbumSaved(id)
+        MetadataSource.YOUTUBE -> YtmCatalog.isAlbumSaved(id)
         MetadataSource.SPOTIFY -> runCatching { id in spotifySavedAlbumIds() }
     }
 
@@ -499,6 +523,8 @@ object Catalog {
             YandexMusic.setAlbumLiked(id, true)
         } else if (isVkId(id)) {
             VkCatalog.saveAlbum(id)
+        } else if (isYtmId(id)) {
+            YtmCatalog.saveAlbum(id)
         } else {
             SpotifyTokenManager.ensureAuthenticated()
             Spotify.addToLibrary(listOf("spotify:album:$id")).onSuccess { spotifySavedAlbums?.second?.add(id) }
@@ -509,6 +535,8 @@ object Catalog {
             YandexMusic.setAlbumLiked(id, false)
         } else if (isVkId(id)) {
             VkCatalog.removeAlbum(id)
+        } else if (isYtmId(id)) {
+            YtmCatalog.removeAlbum(id)
         } else {
             SpotifyTokenManager.ensureAuthenticated()
             Spotify.removeFromLibrary(listOf("spotify:album:$id")).onSuccess { spotifySavedAlbums?.second?.remove(id) }
@@ -540,6 +568,8 @@ object Catalog {
         } else if (isVkId(id)) {
             // VK keeps no follows: an artist is followed in the app only.
             Result.success(false)
+        } else if (isYtmId(id)) {
+            YtmCatalog.isFollowingArtist(id)
         } else {
             runCatching { id in spotifyFollowedArtistIds() }
                 .recoverCatching { Spotify.isFollowingArtist(id).getOrThrow() }
@@ -555,6 +585,8 @@ object Catalog {
             YandexMusic.setArtistLiked(id, follow)
         } else if (isVkId(id)) {
             Result.failure(UnsupportedOperationException("VK has no artist follows"))
+        } else if (isYtmId(id)) {
+            YtmCatalog.setFollowingArtist(id, follow)
         } else {
             SpotifyTokenManager.ensureAuthenticated()
             val uris = listOf("spotify:artist:$id")
@@ -568,7 +600,7 @@ object Catalog {
         }.also { invalidateCaches() }
 
     /** Yandex and VK playlists are read-only in Drxwnify (no reorder/rename/remove through these APIs). */
-    fun isEditablePlaylist(id: String): Boolean = !isYandexId(id) && !isVkId(id) && id != SPOTIFY_LIKED_ID
+    fun isEditablePlaylist(id: String): Boolean = !isYandexId(id) && !isVkId(id) && !isYtmId(id) && id != SPOTIFY_LIKED_ID
 
     // ── Collections (selected source only) ───────────────────────────────────────────────────────
 
@@ -591,6 +623,7 @@ object Catalog {
         yandexLibrary.clear()
         spotifyLibraryPages.clear()
         VkCatalog.invalidate()
+        YtmCatalog.invalidate()
     }
 
     suspend fun likedSongs(limit: Int, offset: Int): Result<SpotifyPaging<SpotifySavedTrack>> = likedSongsOf(source, limit, offset)
@@ -600,6 +633,7 @@ object Catalog {
         MetadataSource.SPOTIFY -> Spotify.likedSongs(limit, offset)
         MetadataSource.YANDEX -> YandexMusic.likedSongs(limit, offset)
         MetadataSource.VK -> VkCatalog.likedSongs(limit, offset)
+        MetadataSource.YOUTUBE -> YtmCatalog.likedSongs(limit, offset)
         null -> runCatching { noAccount() }
     }
 
@@ -658,6 +692,16 @@ object Catalog {
                 }
                 SpotifyPaging(items = all.drop(offset).take(limit), total = all.size, limit = limit, offset = offset)
             }
+            MetadataSource.YOUTUBE -> runCatching {
+                val key = "ytm|" + (filter ?: "*")
+                val all = libraryMutex.withLock {
+                    yandexLibrary[key]?.takeIf { offset > 0 || System.currentTimeMillis() - it.first < LIBRARY_TTL_MS }?.second
+                        ?: YtmCatalog.library(likedSongsName).getOrThrow()
+                            .filter { it.matchesFilter(filter) }
+                            .also { yandexLibrary[key] = System.currentTimeMillis() to it }
+                }
+                SpotifyPaging(items = all.drop(offset).take(limit), total = all.size, limit = limit, offset = offset)
+            }
             null -> runCatching { noAccount() }
         }
 
@@ -684,12 +728,15 @@ object Catalog {
         MetadataSource.SPOTIFY -> Spotify.search(query, types, limit, offset)
         MetadataSource.YANDEX -> YandexMusic.search(query, types, limit, offset)
         MetadataSource.VK -> VkCatalog.search(query, types, limit, offset)
+        MetadataSource.YOUTUBE -> YtmCatalog.search(query, types, limit, offset)
     }
 
     /** Spotify works without an account too (public catalog); Yandex Music needs its account. */
     suspend fun ensureSearchable(target: MetadataSource): Boolean = when (target) {
         MetadataSource.YANDEX -> YandexMusic.isAuthenticated()
         MetadataSource.VK -> VkCatalog.isAuthenticated
+        // YouTube Music's search answers without an account too.
+        MetadataSource.YOUTUBE -> true
         MetadataSource.SPOTIFY -> if (_state.value.spotifyConnected) {
             SpotifyTokenManager.ensureAuthenticated()
         } else {
@@ -705,6 +752,7 @@ object Catalog {
             // VK's search has a strict limit (and is shared with playback): bulk lookups (an import,
             // a like across catalogs) go to Spotify's public catalog instead.
             MetadataSource.VK -> Spotify.search(query, types, limit, offset)
+            MetadataSource.YOUTUBE -> YtmCatalog.search(query, types, limit, offset)
             // Public catalog, no account needed (see [ensureAuthenticated]).
             null -> Spotify.search(query, types, limit, offset)
         }

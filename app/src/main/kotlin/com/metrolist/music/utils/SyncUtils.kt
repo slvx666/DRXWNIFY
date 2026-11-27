@@ -656,13 +656,18 @@ class SyncUtils @Inject constructor(
      * linked (YouTube is the main one then), Spotify's Liked Songs while Spotify is the main account.
      * With Yandex Music or VK as the main one neither hears of it (asked for on 2026-11-27).
      */
-    private fun youTubeIsMain(): Boolean = !com.metrolist.music.catalog.Catalog.isActive
+    private fun youTubeIsMain(): Boolean =
+        !com.metrolist.music.catalog.Catalog.isActive ||
+            com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.YOUTUBE
 
     private fun spotifyIsMain(): Boolean =
         com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.SPOTIFY
 
     private suspend fun executeLikeSong(s: SongEntity, toAccounts: Boolean = true) = withContext(Dispatchers.IO) {
-        if (youTubeIsMain() && isLoggedIn()) {
+        // YouTube Music chosen as the main account: the player sends its likes there itself (toAccounts
+        // false), like it does for Spotify.
+        val youTubeSends = !com.metrolist.music.catalog.Catalog.isActive || toAccounts
+        if (youTubeIsMain() && youTubeSends && isLoggedIn()) {
             withRetry {
                 YouTube.likeVideo(s.id, s.liked)
             }.onFailure { e ->
@@ -836,8 +841,11 @@ class SyncUtils @Inject constructor(
                                     insert(song.toMediaMetadata()) {
                                         it.copy(liked = true, likedDate = timestamp, isVideo = isVideoSong)
                                     }
-                                } else if (!dbSong.song.liked || dbSong.song.likedDate != timestamp || dbSong.song.isVideo != isVideoSong) {
-                                    update(dbSong.song.copy(liked = true, likedDate = timestamp, isVideo = isVideoSong))
+                                } else if (!dbSong.song.liked || dbSong.song.likedDate == null || dbSong.song.isVideo != isVideoSong) {
+                                    // A like already in the app keeps its date: rewritten on every sync,
+                                    // the list's order jumped about.
+                                    val date = dbSong.song.likedDate?.takeIf { dbSong.song.liked } ?: timestamp
+                                    update(dbSong.song.copy(liked = true, likedDate = date, isVideo = isVideoSong))
                                 }
                             } catch (e: Exception) {
                                 Timber.e(e, "Failed to process song: ${song.id}")
@@ -1297,6 +1305,13 @@ class SyncUtils @Inject constructor(
      *        with an existing [SpotifyMatchEntity] for their YouTube id.
      */
     private suspend fun executeSyncSpotifyLikedSongs(force: Boolean = false) = withContext(Dispatchers.IO) {
+        // Yandex Music or VK the main account: its likes are the app's likes, the same way.
+        com.metrolist.music.catalog.Catalog.awaitAccounts()
+        val main = com.metrolist.music.catalog.Catalog.source
+        if (main == com.metrolist.music.constants.MetadataSource.YANDEX || main == com.metrolist.music.constants.MetadataSource.VK) {
+            executeSyncMainLikedSongs(main)
+            return@withContext
+        }
         if (!spotifySyncLikes && !force) {
             Timber.d("Skipping Spotify liked songs sync - bidirectional sync disabled")
             return@withContext
@@ -1520,6 +1535,91 @@ class SyncUtils @Inject constructor(
             throw e
         } catch (e: Exception) {
             Timber.e(e, "Error syncing Spotify liked songs")
+            updateState { copy(likedSongs = SyncStatus.Error(e.message ?: "Unknown error")) }
+        }
+    }
+
+    /**
+     * The likes of Yandex Music or VK as the main account into the app's own list (only Spotify's and
+     * YouTube's came in before, 2026-11-27: a like made in Yandex itself never reached "Liked").
+     * Lighter than Spotify's: a new like gets its song row without its audio being looked for (that
+     * happens when it plays), and only a whole list read takes likes away.
+     */
+    private suspend fun executeSyncMainLikedSongs(main: com.metrolist.music.constants.MetadataSource) = withContext(Dispatchers.IO) {
+        val catalog = com.metrolist.music.catalog.Catalog
+        if (!catalog.ensureAuthenticated(main)) {
+            Timber.i("Main account likes not synced: %s not signed in", main)
+            return@withContext
+        }
+        updateState { copy(likedSongs = SyncStatus.Syncing, currentOperation = "Syncing ${main.name} liked songs") }
+        try {
+            val remote = mutableListOf<com.metrolist.spotify.models.SpotifyTrack>()
+            var offset = 0
+            var total = 0
+            while (offset < 20_000) {
+                val page = catalog.likedSongsOf(main, 50, offset).getOrElse { e ->
+                    Timber.w(e, "Main account likes: %s page at %d failed", main, offset)
+                    updateState { copy(likedSongs = SyncStatus.Error(e.message ?: "Unknown error")) }
+                    return@withContext
+                }
+                remote += page.items.map { it.track }.filter { it.id.isNotBlank() }
+                total = page.total
+                offset += 50
+                if (page.items.isEmpty() || offset >= total) break
+            }
+            val remoteIds = remote.mapTo(LinkedHashSet()) { it.id }
+            val complete = total - remoteIds.size <= maxOf(20, total / 50)
+
+            // The catalog track behind each liked row: its own id ("mfb:<id>") or its video's match.
+            val localLiked = database.likedSongsByNameAsc().first()
+            val catalogOf = HashMap<String, String>()
+            val videos = ArrayList<String>()
+            localLiked.forEach { song ->
+                val own = com.metrolist.music.resolver.FallbackIds.catalogIdOf(song.id)
+                if (own != null) catalogOf[song.id] = own else videos += song.id
+            }
+            videos.chunked(400).forEach { chunk ->
+                runCatching { database.getSpotifyMatchesByYouTubeIds(chunk) }.getOrElse { emptyList() }.forEach { m ->
+                    if (catalog.sourceOf(m.spotifyId) == main && (catalogOf[m.youtubeId] == null || m.spotifyId in remoteIds)) {
+                        catalogOf[m.youtubeId] = m.spotifyId
+                    }
+                }
+            }
+            val likedHere = catalogOf.values.toHashSet()
+            val now = LocalDateTime.now()
+
+            // New likes: a song row each, liked with the account's order (newest first).
+            var added = 0
+            remote.forEachIndexed { index, track ->
+                if (track.id in likedHere) return@forEachIndexed
+                if (com.metrolist.music.playback.SpotifyLikeCache.recentChoice(track.id) == false) return@forEachIndexed
+                val metadata = runCatching { spotifyMapper.persistWithoutResolving(track) }.getOrNull() ?: return@forEachIndexed
+                val row = database.getSongsByIds(listOf(metadata.id)).firstOrNull() ?: return@forEachIndexed
+                if (!row.song.liked) {
+                    database.withTransaction { update(row.song.copy(liked = true, likedDate = now.minusSeconds(index.toLong()))) }
+                    added++
+                }
+            }
+            // Gone from the account (not a like made here a moment ago, not with the list cut short).
+            var removed = 0
+            if (complete) {
+                val stale = localLiked.filter { song ->
+                    val id = catalogOf[song.id] ?: return@filter false
+                    catalog.sourceOf(id) == main && id !in remoteIds &&
+                        com.metrolist.music.playback.SpotifyLikeCache.recentChoice(id) != true &&
+                        (song.song.likedDate ?: now) < now.minusMinutes(RECENT_LIKE_MINUTES)
+                }
+                if (stale.isNotEmpty()) {
+                    database.withTransaction { stale.forEach { update(it.song.copy(liked = false, likedDate = null)) } }
+                }
+                removed = stale.size
+            }
+            Timber.i("Main account likes: %s has %d, %d new in the app, %d unliked", main, remoteIds.size, added, removed)
+            updateState { copy(likedSongs = SyncStatus.Completed) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "Error syncing %s liked songs", main)
             updateState { copy(likedSongs = SyncStatus.Error(e.message ?: "Unknown error")) }
         }
     }

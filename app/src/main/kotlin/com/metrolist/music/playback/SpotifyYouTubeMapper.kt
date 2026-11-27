@@ -49,6 +49,16 @@ class SpotifyYouTubeMapper(
      * Resolution order: in-memory cache → Room DB → YouTube search.
      */
     suspend fun mapToYouTube(track: SpotifyTrack): MediaMetadata? = withContext(Dispatchers.IO) {
+        // A YouTube Music track is its video: nothing to look for. Only a better-sounding copy the
+        // app already knows (a liked FLAC from Soulseek, in the quality mode) plays instead.
+        if (com.metrolist.music.catalog.YtmCatalog.isVideoId(track.id)) {
+            val better = ResolverPreferences.pickMode != com.metrolist.music.constants.SourcePickMode.SPEED &&
+                AudioFallbackEngine.betterThanYouTube(AudioQuery.from(track)) != null
+            if (better || !ResolverPreferences.youtubeEnabled) {
+                return@withContext if (better) fallbackMetadata(track) else resolveViaProviders(track, exclude = setOf(AudioProviderId.YOUTUBE))
+            }
+            return@withContext buildMediaMetadata(track.id, track, track.name, track.artists.firstOrNull()?.name.orEmpty())
+        }
         // With YouTube switched off (e.g. unreachable without a VPN) cached YouTube matches are useless:
         // go straight to the other audio providers.
         if (!ResolverPreferences.youtubeEnabled) {
@@ -254,9 +264,10 @@ class SpotifyYouTubeMapper(
     fun quickMetadata(track: SpotifyTrack): MediaMetadata {
         // In the quality mode only a hand-picked upload is played as is: otherwise the engine
         // decides at play time, so a better source (VK, lossless) is not skipped for a cached video.
-        val known = memoryCache[track.id]
-            ?.takeIf { it.isManualOverride || ResolverPreferences.pickMode == com.metrolist.music.constants.SourcePickMode.SPEED }
-            ?.youtubeId
+        val known = track.id.takeIf { com.metrolist.music.catalog.YtmCatalog.isVideoId(it) && ResolverPreferences.youtubeEnabled }
+            ?: memoryCache[track.id]
+                ?.takeIf { it.isManualOverride || ResolverPreferences.pickMode == com.metrolist.music.constants.SourcePickMode.SPEED }
+                ?.youtubeId
         val id = known ?: FallbackIds.of(track.id)
         SpotifyMetadataRegistry.register(id, track)
         return buildMediaMetadata(
@@ -276,7 +287,8 @@ class SpotifyYouTubeMapper(
      * is one, else the `mfb:` id whose stream is looked up the moment it is played.
      */
     suspend fun persistWithoutResolving(track: SpotifyTrack): MediaMetadata = withContext(Dispatchers.IO) {
-        val knownYouTubeId = runCatching { database.getSpotifyMatch(track.id)?.youtubeId }.getOrNull()
+        val knownYouTubeId = track.id.takeIf { com.metrolist.music.catalog.YtmCatalog.isVideoId(it) }
+            ?: runCatching { database.getSpotifyMatch(track.id)?.youtubeId }.getOrNull()
         val id = knownYouTubeId ?: FallbackIds.of(track.id)
         val metadata = buildMediaMetadata(
             youtubeId = id,

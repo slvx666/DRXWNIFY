@@ -149,11 +149,16 @@ constructor(
         // artists that exist on no streaming service are found.
         val source = prefs[com.metrolist.music.constants.SearchSourceKey]
             ?.let { name -> com.metrolist.music.constants.SearchSource.entries.firstOrNull { it.name == name } }
-        if (source == com.metrolist.music.constants.SearchSource.YOUTUBE) return false
+        // YouTube Music the main account: "YouTube Music" is searched as the catalog, its results
+        // opening in the same pages as Spotify's (albums, artists, the main account's hearts).
+        val youTubeMain = Catalog.source == com.metrolist.music.constants.MetadataSource.YOUTUBE
+        if (source == com.metrolist.music.constants.SearchSource.YOUTUBE && !youTubeMain) return false
         searchTarget.value = if (
             source == com.metrolist.music.constants.SearchSource.YANDEX && Catalog.state.value.yandexConnected
         ) {
             com.metrolist.music.constants.MetadataSource.YANDEX
+        } else if (youTubeMain && source == com.metrolist.music.constants.SearchSource.YOUTUBE) {
+            com.metrolist.music.constants.MetadataSource.YOUTUBE
         } else {
             com.metrolist.music.constants.MetadataSource.SPOTIFY
         }
