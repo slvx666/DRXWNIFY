@@ -45,6 +45,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -176,6 +177,24 @@ class SyncUtils @Inject constructor(
             }
 
         startProcessingQueue()
+
+        // Another main account: its likes come into the app's list at once, not at the next start
+        // (switched to YouTube Music, "Liked" held only the 11 local likes until a restart).
+        syncScope.launch {
+            com.metrolist.music.catalog.Catalog.awaitAccounts()
+            com.metrolist.music.catalog.Catalog.state
+                .map { it.source }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { main ->
+                    Timber.i("Main account is now %s: its likes are read", main)
+                    when (main) {
+                        com.metrolist.music.constants.MetadataSource.YOUTUBE -> syncLikedSongs()
+                        null -> Unit
+                        else -> syncSpotifyLikedSongs()
+                    }
+                }
+        }
     }
 
     private fun startProcessingQueue() {

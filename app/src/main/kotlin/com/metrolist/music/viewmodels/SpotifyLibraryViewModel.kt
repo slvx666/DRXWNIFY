@@ -250,7 +250,10 @@ class SpotifyLibraryViewModel @Inject constructor(
             }
             // Spotify's own "Liked songs" is left out: the app's "All liked songs" holds them (and
             // the likes made in the app). Yandex Music's stays: what is on the account, beside all.
-            val yandex = tab != null || Catalog.state.value.source != com.metrolist.music.constants.MetadataSource.SPOTIFY
+            // YouTube Music's "Liked music" goes the same way as Spotify's: one list, one number.
+            val yandex = tab != null || Catalog.state.value.source.let {
+                it != com.metrolist.music.constants.MetadataSource.SPOTIFY && it != com.metrolist.music.constants.MetadataSource.YOUTUBE
+            }
             val account = c[f].orEmpty().filterNot { e ->
                 !yandex && e.kind == SpotifyLibraryEntry.Kind.LIKED_SONGS && e.uri != APP_LIKED_URI
             }
