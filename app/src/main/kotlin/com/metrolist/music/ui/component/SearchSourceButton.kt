@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.component
 
+import com.metrolist.music.ui.theme.inkTone
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,12 +86,12 @@ fun SearchSourceButton(
             Icon(
                 painter = painterResource(searchSourceIcon(current)),
                 contentDescription = stringResource(R.string.search_source_picker),
-                tint = when {
+                tint = inkTone(when {
                     // Soulseek, the last resort, keeps its own colour here too.
                     current == SearchSource.SOURCES && experimentalSource == AudioProviderId.SOULSEEK.name -> LastResortColor
                     current == SearchSource.SOURCES -> SearchExperimentalColor
                     else -> searchSourceColor(current) ?: tint ?: MaterialTheme.colorScheme.onSurface
-                },
+                }),
             )
         }
     }
@@ -176,7 +177,7 @@ private fun SearchSourceSheet(
             SourceRow(
                 label = stringResource(searchSourceLabel(source, hasCatalog)),
                 icon = searchSourceIcon(source),
-                accent = searchSourceColor(source),
+                accent = searchSourceColor(source)?.let { inkTone(it) },
                 selected = source == current,
                 onClick = { onSelect(source) },
             )
@@ -188,12 +189,13 @@ private fun SearchSourceSheet(
         // experimental block starts and ends without a coloured box around it.
         Spacer(Modifier.height(12.dp))
         run {
+            val experimentalInk = inkTone(SearchExperimentalColor)
             Column(
                 modifier = Modifier
                     .padding(start = 16.dp, end = 20.dp)
                     .drawBehind {
                         drawRoundRect(
-                            color = SearchExperimentalColor,
+                            color = experimentalInk,
                             size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx()),
                         )
@@ -204,7 +206,7 @@ private fun SearchSourceSheet(
                     Icon(
                         painter = painterResource(R.drawable.search_experimental),
                         contentDescription = null,
-                        tint = SearchExperimentalColor,
+                        tint = experimentalInk,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -302,7 +304,7 @@ private fun LastResortSourceChip(
         },
         selected = selected,
         onClick = onClick,
-        labelColor = LastResortColor,
+        labelColor = inkTone(LastResortColor),
     )
 }
 
@@ -378,7 +380,7 @@ private fun SourceChip(
             Icon(
                 painter = painterResource(leadingIcon),
                 contentDescription = null,
-                tint = SearchExperimentalColor,
+                tint = inkTone(SearchExperimentalColor),
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(8.dp))

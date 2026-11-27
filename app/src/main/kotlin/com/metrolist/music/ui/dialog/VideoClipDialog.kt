@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.dialog
 
+import com.metrolist.music.ui.theme.inkTone
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -218,9 +219,9 @@ private fun ClipKindBadge(clip: VideoClipDownloader.Candidate) {
     val still = motion?.let { it < VideoClipDownloader.STILL_MOTION } == true
     val (label, color) = when {
         still -> stringResource(R.string.video_clip_kind_still) to MaterialTheme.colorScheme.error
-        clip.videoType == "MUSIC_VIDEO_TYPE_OMV" -> stringResource(R.string.video_clip_kind_official) to Color(0xFF4CAF50)
+        clip.videoType == "MUSIC_VIDEO_TYPE_OMV" -> stringResource(R.string.video_clip_kind_official) to inkTone(Color(0xFF4CAF50))
         clip.videoType == "MUSIC_VIDEO_TYPE_ATV" -> stringResource(R.string.video_clip_kind_audio) to MaterialTheme.colorScheme.error
-        clip.videoType == "MUSIC_VIDEO_TYPE_UGC" -> stringResource(R.string.video_clip_kind_fan) to Color(0xFFE0A030)
+        clip.videoType == "MUSIC_VIDEO_TYPE_UGC" -> stringResource(R.string.video_clip_kind_fan) to inkTone(Color(0xFFE0A030))
         motion != null -> stringResource(R.string.video_clip_kind_moving) to MaterialTheme.colorScheme.primary
         else -> return
     }

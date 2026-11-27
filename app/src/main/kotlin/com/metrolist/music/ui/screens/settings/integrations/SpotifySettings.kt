@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens.settings.integrations
 
+import com.metrolist.music.ui.theme.inkTone
 import android.webkit.CookieManager
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
@@ -503,11 +504,11 @@ private fun QobuzBackendHealthSection(currentBackend: QobuzBackend) {
         )
     } else {
         results.forEach { result ->
-            val color = when (result.status) {
+            val color = inkTone(when (result.status) {
                 QobuzBackendHealthChecker.Status.ONLINE -> Color(0xFF2ECC71)
                 QobuzBackendHealthChecker.Status.REACHABLE -> Color(0xFFF1C40F)
                 QobuzBackendHealthChecker.Status.OFFLINE -> Color(0xFFE74C3C)
-            }
+            })
             val statusLabel = when (result.status) {
                 QobuzBackendHealthChecker.Status.ONLINE -> stringResource(R.string.qobuz_provider_health_online)
                 QobuzBackendHealthChecker.Status.REACHABLE -> stringResource(R.string.qobuz_provider_health_reachable)

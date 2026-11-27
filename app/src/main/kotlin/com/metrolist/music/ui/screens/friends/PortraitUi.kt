@@ -65,6 +65,8 @@ import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
 import com.metrolist.music.ui.theme.isDarkScheme
+import com.metrolist.music.ui.theme.inkTone
+import com.metrolist.music.ui.theme.paperTone
 
 /**
  * A genre's own hue, anywhere on the colour wheel (the golden ratio spreads close names apart).
@@ -102,7 +104,13 @@ private fun isDark() = MaterialTheme.colorScheme.isDarkScheme()
 @Composable
 fun genreColor(genre: String, hue: Float? = null): Color =
     if (genre.isBlank()) MaterialTheme.colorScheme.outlineVariant
-    else Color.hsv(hue ?: hueOf(genre), 0.6f, if (isDark()) 0.85f else 0.72f)
+    else inkTone(Color.hsv(hue ?: hueOf(genre), 0.6f, if (isDark()) 0.85f else 0.72f))
+
+/** [genre]'s colour for large fills (tiles, header washes); on Satanic's paper a stain, not ink. */
+@Composable
+fun genreFill(genre: String, hue: Float? = null): Color =
+    if (genre.isBlank()) MaterialTheme.colorScheme.outlineVariant
+    else paperTone(Color.hsv(hue ?: hueOf(genre), 0.6f, if (isDark()) 0.85f else 0.72f))
 
 /** What a tap on a genre tag does (opens the genre's playlist); set once around the app's screens. */
 val LocalGenreClick = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
@@ -117,16 +125,16 @@ fun GenreTag(genre: String, hue: Float = hueOf(genre)) {
     val onClick = LocalGenreClick.current
     Surface(
         shape = RoundedCornerShape(50),
-        color = Color.hsv(hue, if (dark) 0.45f else 0.18f, if (dark) 0.32f else 0.97f),
+        color = paperTone(Color.hsv(hue, if (dark) 0.45f else 0.18f, if (dark) 0.32f else 0.97f)),
         modifier = if (onClick != null) Modifier.clip(RoundedCornerShape(50)).clickable { onClick(genre) } else Modifier,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(Color.hsv(hue, 0.6f, if (dark) 0.9f else 0.65f)))
+            Box(Modifier.size(7.dp).clip(CircleShape).background(inkTone(Color.hsv(hue, 0.6f, if (dark) 0.9f else 0.65f))))
             Spacer(Modifier.width(6.dp))
             Text(
                 genre,
                 style = MaterialTheme.typography.labelMedium,
-                color = Color.hsv(hue, if (dark) 0.25f else 0.75f, if (dark) 0.95f else 0.38f),
+                color = inkTone(Color.hsv(hue, if (dark) 0.25f else 0.75f, if (dark) 0.95f else 0.38f)),
                 maxLines = 1,
             )
         }

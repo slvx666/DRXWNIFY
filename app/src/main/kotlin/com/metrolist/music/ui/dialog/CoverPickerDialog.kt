@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.dialog
 
+import com.metrolist.music.ui.theme.inkTone
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -149,8 +150,8 @@ fun CoverPickerDialog(
                                     )
                                 }
                                 val color = when {
-                                    percent >= 80 -> Color(0xFF4CAF50)
-                                    percent >= 50 -> Color(0xFFE0A030)
+                                    percent >= 80 -> inkTone(Color(0xFF4CAF50))
+                                    percent >= 50 -> inkTone(Color(0xFFE0A030))
                                     else -> MaterialTheme.colorScheme.error
                                 }
                                 Text(

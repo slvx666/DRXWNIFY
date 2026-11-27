@@ -5,6 +5,9 @@
 
 package com.metrolist.music.ui.screens
 
+import com.metrolist.music.ui.theme.paperTone
+import com.metrolist.music.ui.theme.inkTone
+import com.metrolist.music.ui.screens.friends.genreFill
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -269,13 +272,14 @@ fun ConcertsHomeBlock(navController: NavController, modifier: Modifier = Modifie
 @Composable
 private fun ConcertPoster(c: Concert, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val accent = genreColor(c.genres.firstOrNull().orEmpty())
+    val fill = genreFill(c.genres.firstOrNull().orEmpty())
     Column(
         modifier
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(onClick = onClick),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1.7f).background(Brush.linearGradient(listOf(accent.copy(alpha = 0.55f), accent.copy(alpha = 0.12f))))) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1.7f).background(Brush.linearGradient(listOf(fill.copy(alpha = 0.55f), fill.copy(alpha = 0.12f))))) {
             if (c.imageUrl != null) {
                 AsyncImage(model = c.imageUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
@@ -317,9 +321,10 @@ private fun DateBadge(d: LocalDate, modifier: Modifier = Modifier) {
 fun ConcertDetailSheet(c: Concert, navController: NavController, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val accent = genreColor(c.genres.firstOrNull().orEmpty())
+    val fill = genreFill(c.genres.firstOrNull().orEmpty())
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
-            Box(Modifier.fillMaxWidth().aspectRatio(1.9f).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(accent.copy(alpha = 0.55f), accent.copy(alpha = 0.12f))))) {
+            Box(Modifier.fillMaxWidth().aspectRatio(1.9f).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(fill.copy(alpha = 0.55f), fill.copy(alpha = 0.12f))))) {
                 if (c.imageUrl != null) AsyncImage(model = c.imageUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
             Spacer(Modifier.height(14.dp))
@@ -754,6 +759,7 @@ private fun ruleText(r: ConcertRule): String = buildList {
 @Composable
 private fun ConcertRow(c: Concert, onClick: () -> Unit) {
     val accent = genreColor(c.genres.firstOrNull().orEmpty())
+    val fill = genreFill(c.genres.firstOrNull().orEmpty())
     Row(
         Modifier
             .fillMaxWidth()
@@ -766,7 +772,7 @@ private fun ConcertRow(c: Concert, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.width(4.dp).height(72.dp).background(accent.copy(alpha = 0.8f)))
-        Box(Modifier.padding(vertical = 8.dp).size(56.dp).clip(RoundedCornerShape(10.dp)).background(Brush.linearGradient(listOf(accent.copy(alpha = 0.55f), accent.copy(alpha = 0.12f))))) {
+        Box(Modifier.padding(vertical = 8.dp).size(56.dp).clip(RoundedCornerShape(10.dp)).background(Brush.linearGradient(listOf(fill.copy(alpha = 0.55f), fill.copy(alpha = 0.12f))))) {
             if (c.imageUrl != null) {
                 AsyncImage(model = c.imageUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
@@ -785,10 +791,10 @@ private fun ConcertRow(c: Concert, onClick: () -> Unit) {
                 p,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = if (free) Color(0xFF0E3B17) else MaterialTheme.colorScheme.onSecondaryContainer,
+                color = if (free) inkTone(Color(0xFF0E3B17)) else MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (free) Color(0xFF7BD88F) else MaterialTheme.colorScheme.secondaryContainer)
+                    .background(if (free) paperTone(Color(0xFF7BD88F)) else MaterialTheme.colorScheme.secondaryContainer)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }

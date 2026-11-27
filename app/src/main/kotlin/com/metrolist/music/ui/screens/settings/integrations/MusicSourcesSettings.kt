@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens.settings.integrations
 
+import com.metrolist.music.ui.theme.inkTone
 import android.content.Intent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -255,7 +256,7 @@ fun MusicSourcesSettings(
                             Icon(
                                 painterResource(R.drawable.crown),
                                 contentDescription = null,
-                                tint = androidx.compose.ui.graphics.Color(0xFFF5C542),
+                                tint = inkTone(androidx.compose.ui.graphics.Color(0xFFF5C542)),
                                 modifier = Modifier.padding(start = 6.dp).size(18.dp),
                             )
                         }

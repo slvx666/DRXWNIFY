@@ -5,6 +5,8 @@
 
 package com.metrolist.music.ui.screens.library
 
+import com.metrolist.music.ui.theme.isAgedPaper
+import com.metrolist.music.ui.theme.paperTone
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
@@ -711,10 +713,10 @@ private fun EntryArtwork(entry: SpotifyLibraryEntry, modifier: Modifier) {
         SpotifyLibraryEntry.Kind.LIKED_SONGS -> Box(
             contentAlignment = Alignment.Center,
             modifier = modifier.clip(shape).background(
-                Brush.linearGradient(listOf(Color(0xFF4A11F5), Color(0xFFC4EFD9))),
+                Brush.linearGradient(listOf(paperTone(Color(0xFF4A11F5)), paperTone(Color(0xFFC4EFD9)))),
             ),
         ) {
-            Icon(painterResource(R.drawable.favorite), null, tint = Color.White, modifier = Modifier.fillMaxSize(0.4f))
+            Icon(painterResource(R.drawable.favorite), null, tint = if (isAgedPaper()) MaterialTheme.colorScheme.onSurface else Color.White, modifier = Modifier.fillMaxSize(0.4f))
         }
         SpotifyLibraryEntry.Kind.FOLDER -> Box(
             contentAlignment = Alignment.Center,

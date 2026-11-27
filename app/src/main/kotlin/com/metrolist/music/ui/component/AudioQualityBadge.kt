@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.component
 
+import com.metrolist.music.ui.theme.inkTone
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.size
@@ -156,17 +157,19 @@ fun PlayerQualityLine(mediaId: String?, color: androidx.compose.ui.graphics.Colo
         val v = hz / 1000.0
         if (v % 1.0 == 0.0) "${v.toInt()} kHz" else "$v kHz"
     }
+    val goldInk = inkTone(LosslessGold)
+    val rateInk = kbps?.let { inkTone(com.metrolist.music.ui.dialog.bitrateColor(it)) }
     val text = androidx.compose.ui.text.buildAnnotatedString {
         var first = true
         fun sep() { if (!first) append(" · "); first = false }
         if (genuineLossless) {
             sep()
-            withStyle(androidx.compose.ui.text.SpanStyle(color = LosslessGold, fontWeight = FontWeight.SemiBold)) { append(codec ?: "FLAC") }
+            withStyle(androidx.compose.ui.text.SpanStyle(color = goldInk, fontWeight = FontWeight.SemiBold)) { append(codec ?: "FLAC") }
             kbps?.let { sep(); append("$it kbps") }
         } else {
             kbps?.let {
                 sep()
-                withStyle(androidx.compose.ui.text.SpanStyle(color = com.metrolist.music.ui.dialog.bitrateColor(it), fontWeight = FontWeight.SemiBold)) { append("$it kbps") }
+                withStyle(androidx.compose.ui.text.SpanStyle(color = rateInk ?: androidx.compose.ui.graphics.Color.Unspecified, fontWeight = FontWeight.SemiBold)) { append("$it kbps") }
             }
             codec?.let { sep(); append(it) }
         }
@@ -221,7 +224,7 @@ fun BetterVersionArrow(kbps: Int, modifier: Modifier = Modifier) {
     androidx.compose.material3.Icon(
         painter = androidx.compose.ui.res.painterResource(R.drawable.arrow_upward),
         contentDescription = stringResource(R.string.better_version_available, kbps),
-        tint = BetterVersionGreen,
+        tint = inkTone(BetterVersionGreen),
         modifier = modifier
             .padding(start = 4.dp)
             .size(14.dp)

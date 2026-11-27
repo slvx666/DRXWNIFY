@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.utils
 
+import com.metrolist.music.ui.theme.inkTone
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -364,7 +365,7 @@ private fun khz(hz: Int): String {
 /** The quality at a glance: the bitrate in its colour, then codec, sample rate and source. */
 @Composable
 private fun QualityHero(kbps: Int?, codec: String?, sampleRate: Int?, source: String?, isPreview: Boolean) {
-    val color = kbps?.let { com.metrolist.music.ui.dialog.bitrateColor(it) } ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val color = kbps?.let { inkTone(com.metrolist.music.ui.dialog.bitrateColor(it)) } ?: MaterialTheme.colorScheme.onSurfaceVariant
     val details = listOfNotNull(codec, sampleRate?.let(::khz), source).joinToString(" · ")
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
         Text(

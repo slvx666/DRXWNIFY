@@ -5,6 +5,9 @@
 
 package com.metrolist.music.ui.screens.friends
 
+import com.metrolist.music.ui.theme.isAgedPaper
+import com.metrolist.music.ui.theme.paperTone
+import com.metrolist.music.ui.theme.inkTone
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import android.content.ClipData
@@ -185,11 +188,11 @@ fun FriendAvatar(pubkey: String, name: String, avatar: String?, size: Dp, modifi
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(Color.hsv(hue.toFloat(), 0.45f, 0.55f)),
+            .background(paperTone(Color.hsv(hue.toFloat(), 0.45f, 0.55f))),
     ) {
         Text(
             name.trim().firstOrNull()?.uppercase() ?: "?",
-            color = Color.White,
+            color = if (isAgedPaper()) MaterialTheme.colorScheme.onSurface else Color.White,
             fontWeight = FontWeight.Bold,
             fontSize = (size.value * 0.42f).sp,
         )
@@ -201,7 +204,7 @@ private fun DeveloperBadge() {
     Icon(
         painterResource(R.drawable.verified),
         contentDescription = stringResource(R.string.friends_developer),
-        tint = Color(0xFFE0283A),
+        tint = inkTone(Color(0xFFE0283A)),
         modifier = Modifier.padding(start = 4.dp).size(16.dp),
     )
 }
@@ -1264,7 +1267,7 @@ fun FriendScreen(navController: NavController, pubkey: String) {
                             Icon(
                                 painterResource(R.drawable.verified),
                                 contentDescription = stringResource(R.string.friends_verify),
-                                tint = if (marked) Color(0xFFE0283A) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                tint = if (marked) inkTone(Color(0xFFE0283A)) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                 modifier = Modifier.size(28.dp),
                             )
                         }

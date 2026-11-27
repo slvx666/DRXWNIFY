@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens.settings.integrations
 
+import com.metrolist.music.ui.theme.inkTone
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -314,9 +315,9 @@ fun AccountTransferScreen(navController: NavController, from: MetadataSource) {
                                 }
                                 if (row.already) {
                                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                        Icon(painterResource(R.drawable.check), contentDescription = null, tint = AlreadyGreen, modifier = Modifier.size(16.dp))
+                                        Icon(painterResource(R.drawable.check), contentDescription = null, tint = inkTone(AlreadyGreen), modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(alreadyLabel, style = MaterialTheme.typography.labelMedium, color = AlreadyGreen, maxLines = 1)
+                                        Text(alreadyLabel, style = MaterialTheme.typography.labelMedium, color = inkTone(AlreadyGreen), maxLines = 1)
                                     }
                                 }
                             }

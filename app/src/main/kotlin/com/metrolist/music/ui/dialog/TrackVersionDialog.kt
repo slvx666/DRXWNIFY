@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.dialog
 
+import com.metrolist.music.ui.theme.inkTone
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -315,7 +316,7 @@ private fun BitratePill(kbps: Int?) {
         return
     }
     val known = kbps.takeIf { it > 0 }
-    val color = known?.let(::bitrateColor) ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val color = known?.let { inkTone(bitrateColor(it)) } ?: MaterialTheme.colorScheme.onSurfaceVariant
     Text(
         text = if (known != null) "$known kbps" else "? kbps",
         style = MaterialTheme.typography.labelMedium,

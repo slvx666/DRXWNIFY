@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens
 
+import com.metrolist.music.ui.screens.friends.genreFill
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -70,7 +71,6 @@ import com.metrolist.music.playback.SpotifyBatchDownload
 import com.metrolist.music.playback.SpotifyYouTubeMapper
 import com.metrolist.music.playback.queues.SpotifyPlaylistQueue
 import com.metrolist.music.ui.component.LocalMenuState
-import com.metrolist.music.ui.screens.friends.genreColor
 import com.metrolist.spotify.SpotifyMapper
 import com.metrolist.spotify.models.SpotifyTrack
 import kotlinx.coroutines.launch
@@ -106,7 +106,7 @@ fun GenreScreen(navController: NavController, genre: String) {
     val downloadedIds = com.metrolist.music.ui.component.rememberDownloadedIds(list)
     val sourceId = "genre_$genre"
     val progress = progressBySource[sourceId]
-    val accent = genreColor(genre)
+    val fill = genreFill(genre)
 
     fun play(from: List<SpotifyTrack>, index: Int) {
         val connection = playerConnection ?: return
@@ -153,7 +153,7 @@ fun GenreScreen(navController: NavController, genre: String) {
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.55f), accent.copy(alpha = 0.12f))))
+                        .background(Brush.linearGradient(listOf(fill.copy(alpha = 0.55f), fill.copy(alpha = 0.12f))))
                         .padding(18.dp),
                 ) {
                     Text(genre, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)

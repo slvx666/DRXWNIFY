@@ -5,6 +5,8 @@
 
 package com.metrolist.music.ui.screens.reviews
 
+import com.metrolist.music.ui.theme.paperTone
+import com.metrolist.music.ui.theme.inkTone
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -369,7 +371,7 @@ private fun ratingColor(r: Double): Color {
 
 @Composable
 private fun RatingPill(rating: Double, large: Boolean = false) {
-    val color = ratingColor(rating)
+    val color = inkTone(ratingColor(rating))
     Text(
         text = formatRating(rating),
         style = if (large) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
@@ -389,7 +391,7 @@ private fun NewBadge() {
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
         color = Color.Black,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFFF0BE7E)).padding(horizontal = 6.dp, vertical = 2.dp),
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(paperTone(Color(0xFFF0BE7E))).padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 

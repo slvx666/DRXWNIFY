@@ -5,6 +5,9 @@
 
 package com.metrolist.music.ui.screens.home
 
+import com.metrolist.music.ui.theme.inkTone
+import com.metrolist.music.ui.theme.isAgedPaper
+import com.metrolist.music.ui.screens.friends.genreFill
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -42,7 +45,6 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.ThumbnailCornerRadius
 import com.metrolist.music.friends.FriendsHub
 import com.metrolist.music.ui.screens.friends.FriendAvatar
-import com.metrolist.music.ui.screens.friends.genreColor
 import com.metrolist.music.ui.screens.friends.huesFor
 import com.metrolist.spotify.SpotifyMapper
 import com.metrolist.spotify.models.SpotifyAlbum
@@ -190,7 +192,8 @@ fun GenreTilesRow(genres: List<String>, onOpen: (String) -> Unit, modifier: Modi
         modifier = modifier,
     ) {
         items(genres.distinct(), key = { "gt_$it" }) { genre ->
-            val color = genreColor(genre, hues[genre])
+            val color = genreFill(genre, hues[genre])
+            val aged = isAgedPaper()
             Box(
                 Modifier
                     .size(width = 150.dp, height = 88.dp)
@@ -203,7 +206,7 @@ fun GenreTilesRow(genres: List<String>, onOpen: (String) -> Unit, modifier: Modi
                     genre,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = if (aged) MaterialTheme.colorScheme.onSurface else Color.White,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.BottomStart),
@@ -281,7 +284,7 @@ fun FriendsListeningRow(
                                 .padding(8.dp)
                                 .size(10.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF3DDC84)),
+                                .background(inkTone(Color(0xFF3DDC84))),
                         )
                     }
                 }
