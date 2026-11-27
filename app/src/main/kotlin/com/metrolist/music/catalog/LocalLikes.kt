@@ -213,12 +213,11 @@ object LocalLikes {
         val markers = markersOf(song.song.title + " " + song.song.albumName.orEmpty())
         var answered = false
         for (q in wanted) {
-            val result = CrossCatalog.searchTrack(main, q.title, q.artists, song.song.duration, q.album)
+            val result = CrossCatalog.searchTrackFull(main, q.title, q.artists, song.song.duration, q.album)
             if (result.isFailure) continue
-            val id = result.getOrNull()
             answered = true
-            if (id == null) continue
-            val track = Catalog.getTrack(id).getOrNull() ?: return Outcome.NO_ANSWER
+            val track = result.getOrNull() ?: continue
+            val id = track.id
             // A karaoke, cover, remix or live take is not the original, nor the other way round.
             if (markersOf(track.name + " " + track.album?.name.orEmpty()) != markers) {
                 Timber.i("LocalLikes: \"%s\" found as \"%s\", another take: kept local", song.song.title, track.name)

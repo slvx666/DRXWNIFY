@@ -329,8 +329,16 @@ object CrossCatalog {
 
     /** [trackIn] that tells "not there" (success with null) from "didn't answer" (failure). */
     suspend fun searchTrack(target: MetadataSource, title: String, artists: List<String>, durationSec: Int, album: String? = null): Result<String?> =
+        searchTrackFull(target, title, artists, durationSec, album).map { it?.id }
+
+    /**
+     * [searchTrack] with the found track itself, as the search gave it: asking for it again by id
+     * goes through Spotify's REST API, which answers 429 most of the time (2026-11-27, every local
+     * like looked up was lost so).
+     */
+    suspend fun searchTrackFull(target: MetadataSource, title: String, artists: List<String>, durationSec: Int, album: String? = null): Result<com.metrolist.spotify.models.SpotifyTrack?> =
         if (Catalog.ensureSearchable(target)) {
-            findTrack(target, title, artists, durationSec, album)
+            findTrackFull(target, title, artists, durationSec, album)
         } else {
             Result.failure(IllegalStateException("$target can't be searched now"))
         }
@@ -341,7 +349,15 @@ object CrossCatalog {
         artists: List<String>,
         durationSec: Int,
         album: String? = null,
-    ): Result<String?> {
+    ): Result<String?> = findTrackFull(target, title, artists, durationSec, album).map { it?.id }
+
+    private suspend fun findTrackFull(
+        target: MetadataSource,
+        title: String,
+        artists: List<String>,
+        durationSec: Int,
+        album: String? = null,
+    ): Result<com.metrolist.spotify.models.SpotifyTrack?> {
         val wantedTitle = normalize(title)
         val wantedArtists = artists.map(::normalize).filter { it.isNotEmpty() }
         if (wantedTitle.isEmpty()) return Result.success(null)
@@ -367,7 +383,7 @@ object CrossCatalog {
                 val artistOk = !checkArtist || wantedArtists.isEmpty() ||
                     names.any { n -> wantedArtists.any { it == n || it.contains(n) || n.contains(it) } }
                 val lengthOk = durationSec <= 0 || track.durationMs <= 0 || kotlin.math.abs(track.durationMs / 1000 - durationSec) <= 8
-                track.id to if (artistOk && lengthOk) titleScore else 0
+                track to if (artistOk && lengthOk) titleScore else 0
             }.filter { it.second > 0 }.maxByOrNull { it.second }?.first
         for (query in queries) {
             val found = Catalog.searchIn(target, query, listOf("track"), 20).getOrNull() ?: continue
@@ -387,7 +403,12 @@ object CrossCatalog {
                         normalize(a.name) == wantedAlbum && (wantedArtists.isEmpty() || a.artists.any { normalize(it.name) in wantedArtists })
                     } ?: continue
                 // The album's artist checked already; its tracks may name a featured one first.
-                Catalog.album(match.id).getOrNull()?.tracks?.items?.let { bestOf(it, checkArtist = false) }?.let { return Result.success(it) }
+                val full = Catalog.album(match.id).getOrNull()
+                val own = full?.let {
+                    com.metrolist.spotify.models.SpotifySimpleAlbum(id = it.id, name = it.name, images = it.images, albumType = it.albumType, artists = it.artists)
+                }
+                full?.tracks?.items?.map { t -> if (t.album == null && own != null) t.copy(album = own) else t }
+                    ?.let { bestOf(it, checkArtist = false) }?.let { return Result.success(it) }
                 break
             }
         }
