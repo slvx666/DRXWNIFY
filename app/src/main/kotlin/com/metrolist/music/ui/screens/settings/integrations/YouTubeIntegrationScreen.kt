@@ -43,7 +43,7 @@ fun YouTubeIntegrationScreen(navController: NavController) {
             .padding(horizontal = 16.dp),
     ) {
         Text(
-            text = stringResource(R.string.youtube_integration_info),
+            text = stringResource(R.string.youtube_integration_info_main),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 12.dp),

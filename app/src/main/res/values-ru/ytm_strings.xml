@@ -4,4 +4,5 @@
     <string name="not_in_youtube">Нет в YouTube Music</string>
     <string name="youtube_login_title">Вход в YouTube Music</string>
     <string name="youtube_login_note">Войди в аккаунт Google, на котором твоя библиотека YouTube Music. Пароль уходит только на страницу Google, приложение его не видит.</string>
+    <string name="youtube_integration_info_main">YouTube — один из источников аудио, он работает и без аккаунта. После входа в Google-аккаунт YouTube Music можно сделать основным аккаунтом, как Spotify: его медиатека, лайки, альбомы, артисты и поиск.</string>
 </resources>
