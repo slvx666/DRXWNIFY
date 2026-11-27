@@ -334,8 +334,9 @@ class SpotifyLibraryViewModel @Inject constructor(
         load(Filter.ALL)
         if (tab != null) return
         viewModelScope.launch(Dispatchers.IO) { com.metrolist.music.catalog.CrossCatalog.fillArtistPhotos(database) }
-        // What was liked or followed in the app before goes to the account too, once per account.
-        viewModelScope.launch(Dispatchers.IO) { com.metrolist.music.catalog.CrossCatalog.syncApp(database) }
+        // Nothing is carried from one account to another any more (CrossCatalog.syncApp put the
+        // app's Spotify likes and follows on a new main account): each account keeps its own, and
+        // only likes kept in the app alone are looked up in the main one (LocalLikes, 2026-11-27).
     }
 
     init {
