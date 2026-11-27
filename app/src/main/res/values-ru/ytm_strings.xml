@@ -2,4 +2,6 @@
 <resources>
     <string name="youtube_liked_songs">Понравившиеся · YouTube Music</string>
     <string name="not_in_youtube">Нет в YouTube Music</string>
+    <string name="youtube_login_title">Вход в YouTube Music</string>
+    <string name="youtube_login_note">Войди в аккаунт Google, на котором твоя библиотека YouTube Music. Пароль уходит только на страницу Google, приложение его не видит.</string>
 </resources>

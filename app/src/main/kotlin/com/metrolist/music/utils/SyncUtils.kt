@@ -144,6 +144,8 @@ class SyncUtils @Inject constructor(
 
         /** A like made here this recently may not be on Spotify yet: the likes sync doesn't take it back. */
         private const val RECENT_LIKE_MINUTES = 15L
+        /** Local video likes sent to YouTube in one sync (the rest on the next). */
+        private const val MAX_YOUTUBE_PUSH = 100
     }
     private fun markPlaylistModifying(playlistId: String) {
         playlistsBeingModified.getOrPut(playlistId) { AtomicInteger(0) }.incrementAndGet()
@@ -822,8 +824,26 @@ class SyncUtils @Inject constructor(
                     // Wrap all DB writes in a single transaction so Room emits
                     // only one Flow update with the final state, preventing UI
                     // flickering from intermediate states during sync
+                    // Unliked on YouTube: only what was in "Liked music" before and is gone now. A
+                    // video liked in the app alone (while another account was the main one) is a
+                    // local like: it goes to YouTube rather than out of the app (2026-11-27).
+                    val ytPrefs = context.getSharedPreferences("youtube_likes", android.content.Context.MODE_PRIVATE)
+                    val seen = ytPrefs.getStringSet("seen", emptySet()).orEmpty()
+                    val gone = localSongs.filter { it.id in seen }
+                    val pushed = HashSet<String>()
+                    if (complete) {
+                        localSongs.filter { it.id !in seen }.take(MAX_YOUTUBE_PUSH).forEach { song ->
+                            if (YouTube.likeVideo(song.id, true).isSuccess) pushed += song.id
+                            delay(300)
+                        }
+                        if (pushed.isNotEmpty() || gone.isNotEmpty()) {
+                            Timber.i("YouTube likes: %d local likes sent to YouTube, %d unliked there", pushed.size, gone.size)
+                        }
+                        ytPrefs.edit().putStringSet("seen", HashSet(remoteIds + pushed)).apply()
+                    }
+
                     database.withTransaction {
-                        localSongs.forEach { song ->
+                        gone.forEach { song ->
                             try {
                                 update(song.song.localToggleLike())
                             } catch (e: Exception) {
@@ -1336,6 +1356,7 @@ class SyncUtils @Inject constructor(
             val maxPages = 400
             var truncated = false
             val remoteTracks = mutableListOf<com.metrolist.spotify.models.SpotifyTrack>()
+            val addedAtOf = HashMap<String, String>()
             var offset = 0
             var pages = 0
             var total = -1
@@ -1347,6 +1368,7 @@ class SyncUtils @Inject constructor(
                     return@withContext
                 }
                 remoteTracks += page.items.map { it.track }
+                page.items.forEach { item -> item.addedAt?.let { addedAtOf[item.track.id] = it } }
                 total = page.total
                 // A page can come back short in the middle of the list (Spotify's own fetchLibraryTracks
                 // leaves out tracks it no longer has data for): it is not the end. Stopping there took
@@ -1528,6 +1550,35 @@ class SyncUtils @Inject constructor(
             }
             resolved.forEach { nextLedger[it.track.id] = it.metadata.id }
             saveLikeLedger(nextLedger)
+
+            // Every Spotify like keeps a liked row, its audio found or not: one whose audio wasn't
+            // found this time had no row, and lost the one it had when that was taken for a copy
+            // (208 of the owner's likes, 2026-11-27). Brought back with the date it was liked on Spotify.
+            val covered = HashSet<String>()
+            resolved.forEach { if (com.metrolist.music.playback.SpotifyLikeCache.recentChoice(it.track.id) != false) covered += it.track.id }
+            localLiked.forEach { song ->
+                if (song.id in stale) return@forEach
+                (resolvedSpotifyOf[song.id] ?: likedSpotifyIdOf(song.id) ?: spotifyIdsByYtId[song.id]?.firstOrNull { it in remoteIds })
+                    ?.let { covered += it }
+            }
+            val missing = remoteTracks.distinctBy { it.id }
+                .filter { it.id !in covered && com.metrolist.music.playback.SpotifyLikeCache.recentChoice(it.id) != false }
+            var restored = 0
+            missing.forEachIndexed { index, track ->
+                runCatching {
+                    val metadata = spotifyMapper.persistWithoutResolving(track)
+                    val row = database.getSongsByIds(listOf(metadata.id)).firstOrNull() ?: return@runCatching
+                    if (row.song.liked) return@runCatching
+                    val date = addedAtOf[track.id]?.let { at ->
+                        runCatching {
+                            java.time.OffsetDateTime.parse(at).atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime()
+                        }.getOrNull()
+                    } ?: now.minusSeconds(index.toLong())
+                    database.withTransaction { update(row.song.copy(liked = true, likedDate = date)) }
+                    restored++
+                }.onFailure { Timber.w(it, "Spotify likes: no row for ${track.id}") }
+            }
+            Timber.i("Spotify likes: %d on Spotify, %d found, %d kept without audio, %d unliked", remoteIds.size, resolved.size, restored, stale.size)
 
             updateState { copy(likedSongs = SyncStatus.Completed) }
             Timber.d("Spotify likes sync completed: ${resolved.size} applied")

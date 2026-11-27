@@ -3,4 +3,6 @@
     <!-- YouTube Music as the main account (2026-11-27). -->
     <string name="youtube_liked_songs">YouTube Music · Liked music</string>
     <string name="not_in_youtube">Not on YouTube Music</string>
+    <string name="youtube_login_title">Sign in to YouTube Music</string>
+    <string name="youtube_login_note">Sign in with the Google account your YouTube Music library is on. The password goes to Google\'s page only; the app never sees it.</string>
 </resources>

@@ -165,6 +165,62 @@ fun YandexLoginScreen(navController: NavController) {
 }
 
 /**
+ * Connects YouTube Music: Google's own sign-in page inside the app, in the app's colours like Yandex's
+ * (the password is typed into Google's page, the app never sees it). Signed in, Google sends the page
+ * on to music.youtube.com: that page is never shown — the "connecting" screen covers it while the
+ * session is read off it — and the app goes on to the account's setup instead of restarting.
+ */
+@Composable
+fun YouTubeLoginScreen(navController: NavController) {
+    val context = LocalContext.current
+    var relogin by remember { mutableStateOf(false) }
+    var mainBefore by remember { mutableStateOf<MetadataSource?>(null) }
+    OAuthTokenLoginScreen(
+        navController = navController,
+        title = stringResource(R.string.youtube_login_title),
+        startUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F",
+        note = stringResource(R.string.youtube_login_note),
+        pageScript = googlePageScript(),
+        tokenTools = false,
+        finishOnPage = { url -> url.startsWith("https://music.youtube.com") },
+        pageValuesScript = "(function(){var c=(window.yt&&window.yt.config_)||{};" +
+            "return {visitorData:c.VISITOR_DATA||'',dataSyncId:c.DATASYNC_ID||''};})()",
+        onConnected = { nav -> nav.afterAccountLinked(MetadataSource.YOUTUBE, relogin, mainBefore) },
+        onToken = { values ->
+            val cookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
+            if (!com.metrolist.music.catalog.YtmCatalog.isSignedIn(cookie)) return@OAuthTokenLoginScreen "no session"
+            val oldCookie = context.dataStore.get(com.metrolist.music.constants.InnerTubeCookieKey, "")
+            relogin = com.metrolist.music.catalog.YtmCatalog.isSignedIn(oldCookie)
+            mainBefore = com.metrolist.music.catalog.Catalog.source
+            val visitorData = values["visitorData"].orEmpty()
+            val dataSyncId = values["dataSyncId"].orEmpty().substringBefore("||")
+            com.metrolist.innertube.YouTube.cookie = cookie
+            if (visitorData.isNotEmpty()) com.metrolist.innertube.YouTube.visitorData = visitorData
+            if (dataSyncId.isNotEmpty()) com.metrolist.innertube.YouTube.dataSyncId = dataSyncId
+            com.metrolist.innertube.YouTube.accountInfo().fold(
+                onSuccess = { account ->
+                    context.dataStore.edit { prefs ->
+                        prefs[com.metrolist.music.constants.InnerTubeCookieKey] = cookie
+                        if (visitorData.isNotEmpty()) prefs[com.metrolist.music.constants.VisitorDataKey] = visitorData
+                        if (dataSyncId.isNotEmpty()) prefs[com.metrolist.music.constants.DataSyncIdKey] = dataSyncId
+                        prefs[com.metrolist.music.constants.AccountNameKey] = account.name
+                        prefs[com.metrolist.music.constants.AccountEmailKey] = account.email.orEmpty()
+                        prefs[com.metrolist.music.constants.AccountChannelHandleKey] = account.channelHandle.orEmpty()
+                    }
+                    com.metrolist.music.catalog.Catalog.invalidateCaches()
+                    null
+                },
+                onFailure = { e ->
+                    com.metrolist.innertube.YouTube.cookie = oldCookie.ifBlank { null }
+                    Timber.w(e, "YouTube login: session rejected")
+                    e.message ?: e.javaClass.simpleName
+                },
+            )
+        },
+    )
+}
+
+/**
  * Connects VK so VK Music can serve as an audio fallback (the audio API requires a user token).
  *
  * A native form is the default: typing into VK's own page inside the embedded browser inserts the
@@ -591,6 +647,16 @@ private fun OAuthTokenLoginScreen(
     confirmPath: String? = null,
     /** After a successful login: back by default; the account's setup for a first link. */
     onConnected: (NavController) -> Unit = { it.navigateUp() },
+    /**
+     * For a login that ends on a page rather than with a token in the address (Google → YouTube
+     * Music): the page that means "signed in". It is covered by the "connecting" screen as soon as it
+     * starts, and once loaded [pageValuesScript] (a JS expression giving an object) is read off it and
+     * handed to [onToken] with the page's "url".
+     */
+    finishOnPage: ((String) -> Boolean)? = null,
+    pageValuesScript: String? = null,
+    /** The browser and paste-a-token buttons: only for logins that end with a token. */
+    tokenTools: Boolean = true,
     onToken: suspend (Map<String, String>) -> String?,
 ) {
     val context = LocalContext.current
@@ -694,7 +760,7 @@ private fun OAuthTokenLoginScreen(
             actions = {
                 // Escape hatch: some keyboards misbehave inside an embedded WebView, so the same
                 // login can be done in the real browser and the token pasted back here.
-                IconButton(
+                if (tokenTools) IconButton(
                     onClick = {
                         runCatching {
                             context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, startUrl.toUri()))
@@ -718,7 +784,7 @@ private fun OAuthTokenLoginScreen(
                 ) {
                     Icon(painterResource(R.drawable.sync), contentDescription = stringResource(R.string.login_switch_account))
                 }
-                IconButton(onClick = { showPasteDialog = true }, onLongClick = {}) {
+                if (tokenTools) IconButton(onClick = { showPasteDialog = true }, onLongClick = {}) {
                     Icon(painterResource(R.drawable.content_paste), contentDescription = stringResource(R.string.login_paste_token))
                 }
             },
@@ -850,6 +916,7 @@ private fun OAuthTokenLoginScreen(
                                 loadFailed = false
                                 loadError = null
                                 if (confirmPath != null && url?.contains(confirmPath) == true) confirming = true
+                                if (url != null && finishOnPage?.invoke(url) == true) confirming = true
                                 tokenParams(url)?.let {
                                     view?.stopLoading()
                                     finish(it)
@@ -864,6 +931,15 @@ private fun OAuthTokenLoginScreen(
                                 loading = false
                                 script?.let { view?.evaluateJavascript(it, null) }
                                 tokenParams(url)?.let(::finish)
+                                if (url != null && finishOnPage?.invoke(url) == true && !handled.get()) {
+                                    view?.evaluateJavascript(pageValuesScript ?: "({})") { json ->
+                                        val values = runCatching {
+                                            val o = org.json.JSONObject(json)
+                                            o.keys().asSequence().associateWith { k -> o.optString(k) }
+                                        }.getOrDefault(emptyMap())
+                                        finish(values + ("url" to url))
+                                    }
+                                }
                             }
                         }
                         if (confirmPath != null) {
@@ -999,6 +1075,48 @@ private fun styleScript(css: String): String =
     "(function(){var s=document.getElementById('drx-theme');if(!s){s=document.createElement('style');" +
         "s.id='drx-theme';(document.head||document.documentElement).appendChild(s);}" +
         "s.textContent=${org.json.JSONObject.quote(css)};})();"
+
+/**
+ * Google's sign-in pages in the app's colours. They are built on Material 3 tokens
+ * (`--gm3-sys-color-*`), so overriding those recolours the card, fields and buttons without
+ * depending on Google's generated class names; where a page doesn't use them it looks as it does.
+ */
+@Composable
+private fun googlePageScript(): String {
+    val cs = MaterialTheme.colorScheme
+    return remember(cs) {
+        val tokens = mapOf(
+            "surface" to cs.background,
+            "surface-container-lowest" to cs.background,
+            "surface-container-low" to cs.surfaceContainerLow,
+            "surface-container" to cs.surfaceContainer,
+            "surface-container-high" to cs.surfaceContainerHigh,
+            "surface-container-highest" to cs.surfaceContainerHighest,
+            "surface-bright" to cs.surfaceBright,
+            "on-surface" to cs.onSurface,
+            "on-surface-variant" to cs.onSurfaceVariant,
+            "primary" to cs.primary,
+            "on-primary" to cs.onPrimary,
+            "primary-container" to cs.primaryContainer,
+            "on-primary-container" to cs.onPrimaryContainer,
+            "secondary-container" to cs.secondaryContainer,
+            "on-secondary-container" to cs.onSecondaryContainer,
+            "outline" to cs.outline,
+            "outline-variant" to cs.outlineVariant,
+            "error" to cs.error,
+        )
+        val css = buildString {
+            append(":root,body{")
+            tokens.forEach { (name, c) -> append("--gm3-sys-color-").append(name).append(':').append(c.css()).append(" !important;") }
+            append("}")
+            append("html,body{background:").append(cs.background.css()).append(" !important;color:").append(cs.onSurface.css()).append(" !important}")
+            // The sign-in card fills the screen on a phone: no second background behind it.
+            append("main,[role=main],form{background:transparent !important}")
+            append("input{color:").append(cs.onSurface.css()).append(" !important;caret-color:").append(cs.primary.css()).append(" !important}")
+        }
+        styleScript(css)
+    }
+}
 
 /**
  * Yandex ID's pages in the app's colours. With a dark app theme the page is first switched to Yandex's

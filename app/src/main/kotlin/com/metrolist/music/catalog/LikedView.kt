@@ -107,12 +107,10 @@ object LikedView {
     private fun catalogIds(database: MusicDatabase, songs: List<Song>): Map<String, String> {
         val result = HashMap<String, String>()
         val videos = ArrayList<String>()
-        // YouTube Music the main account: every video is its track there (see LikeTarget.catalogIdFast).
         val youTubeMain = Catalog.source == MetadataSource.YOUTUBE
         for (song in songs) {
             val id = song.id
-            val own = id.takeIf { youTubeMain && YtmCatalog.isVideoId(it) }
-                ?: FallbackIds.catalogIdOf(id)
+            val own = FallbackIds.catalogIdOf(id)
                 ?: id.takeIf { it.startsWith("spotify:") }?.substringAfterLast(':')
                 ?: com.metrolist.music.playback.SpotifyMetadataRegistry.get(id)?.id?.takeIf { it.isNotBlank() }
             if (own != null) result[id] = own else videos += id
@@ -120,6 +118,14 @@ object LikedView {
         videos.chunked(400).forEach { chunk ->
             runCatching { database.getSpotifyMatchesByYouTubeIds(chunk) }.getOrElse { emptyList() }
                 .forEach { m -> result.putIfAbsent(m.youtubeId, m.spotifyId) }
+        }
+        // YouTube Music the main account: a video is its own track there — liked on YouTube, or
+        // liked in the app alone (sent to YouTube by the sync). One standing for a Spotify like and
+        // not liked on YouTube stays Spotify's, out of this list.
+        if (youTubeMain) {
+            val onYouTube = com.metrolist.music.playback.SpotifyLikeCache.liked.value
+            videos.filter { YtmCatalog.isVideoId(it) && result[it] == null }.forEach { v -> result[v] = v }
+            songs.forEach { if (YtmCatalog.isVideoId(it.id) && it.id in onYouTube) result[it.id] = it.id }
         }
         return result
     }
