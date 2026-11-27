@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.lerp
 /**
  * Satanic's day and dusk are an old book: dark ink on yellowed or withered paper. Bright colours
  * (genres, scores, badges, stars) drawn as they are glow over that paper like highlighter, so on
- * it they fade into the book — a colour as old ink, a coloured fill as stained paper. Everywhere
+ * it they are toned down to sit in the book — still clearly coloured, only no longer neon. Everywhere
  * else (other themes, Satanic's night) the colour stays as it is.
  */
 @Composable
@@ -24,10 +24,10 @@ fun isAgedPaper(): Boolean =
 @Composable
 fun inkTone(color: Color): Color =
     if (!isAgedPaper()) color
-    else lerp(color, MaterialTheme.colorScheme.onSurfaceVariant, 0.58f).copy(alpha = color.alpha)
+    else lerp(color, MaterialTheme.colorScheme.onSurfaceVariant, 0.3f).copy(alpha = color.alpha)
 
-/** [color] for large fills (tiles, chips, header washes): a stain on the paper, never lighter than it. */
+/** [color] for large fills (tiles, buttons, header washes): a strong colour pulled toward the paper. */
 @Composable
 fun paperTone(color: Color): Color =
     if (!isAgedPaper()) color
-    else lerp(color, MaterialTheme.colorScheme.surfaceContainerHighest, 0.72f).copy(alpha = color.alpha)
+    else lerp(color, MaterialTheme.colorScheme.surfaceContainerHighest, 0.4f).copy(alpha = color.alpha)

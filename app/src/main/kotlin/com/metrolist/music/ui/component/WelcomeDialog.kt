@@ -5,6 +5,8 @@
 
 package com.metrolist.music.ui.component
 
+import com.metrolist.music.ui.theme.paperTone
+import com.metrolist.music.ui.theme.inkTone
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,6 +71,9 @@ fun WelcomeDialog(
 ) {
     val context = LocalContext.current
     val body: @Composable () -> Unit = {
+        val green = paperTone(SpotifyGreen)
+        val greenInk = inkTone(SpotifyGreen)
+        val yellow = paperTone(YandexMusicYellow)
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -85,7 +90,7 @@ fun WelcomeDialog(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(SpotifyGreen, Color(0xFF0B6E3A)))),
+                        .background(Brush.linearGradient(listOf(green, paperTone(Color(0xFF0B6E3A))))),
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.spotify),
@@ -181,7 +186,7 @@ fun WelcomeDialog(
                         Text(
                             text = "github.com/slvx666/DRXWNIFY",
                             style = MaterialTheme.typography.bodySmall,
-                            color = SpotifyGreen,
+                            color = greenInk,
                         )
                     }
                     Icon(
@@ -214,7 +219,7 @@ fun WelcomeDialog(
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = onConnectSpotify,
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = green, contentColor = Color.Black),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
@@ -225,11 +230,11 @@ fun WelcomeDialog(
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = onConnectYandex,
-                    colors = ButtonDefaults.buttonColors(containerColor = YandexMusicYellow, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = yellow, contentColor = Color.Black),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
-                    YandexMusicBadge(size = 20.dp, background = Color.Black, foreground = YandexMusicYellow)
+                    YandexMusicBadge(size = 20.dp, background = Color.Black, foreground = yellow)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.welcome_connect_yandex), fontWeight = FontWeight.Bold)
                 }
@@ -296,6 +301,7 @@ fun YandexMusicBadge(
 
 @Composable
 private fun WelcomePoint(icon: Int, text: Int) {
+    val greenInk = inkTone(SpotifyGreen)
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.Start,
@@ -308,9 +314,9 @@ private fun WelcomePoint(icon: Int, text: Int) {
             modifier = Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .background(SpotifyGreen.copy(alpha = 0.15f)),
+                .background(greenInk.copy(alpha = 0.15f)),
         ) {
-            Icon(painterResource(icon), null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+            Icon(painterResource(icon), null, tint = greenInk, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(12.dp))
         Text(

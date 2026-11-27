@@ -67,6 +67,7 @@ import java.util.Locale
 import com.metrolist.music.ui.theme.isDarkScheme
 import com.metrolist.music.ui.theme.inkTone
 import com.metrolist.music.ui.theme.paperTone
+import com.metrolist.music.ui.theme.isAgedPaper
 
 /**
  * A genre's own hue, anywhere on the colour wheel (the golden ratio spreads close names apart).
@@ -125,7 +126,9 @@ fun GenreTag(genre: String, hue: Float = hueOf(genre)) {
     val onClick = LocalGenreClick.current
     Surface(
         shape = RoundedCornerShape(50),
-        color = paperTone(Color.hsv(hue, if (dark) 0.45f else 0.18f, if (dark) 0.32f else 0.97f)),
+        // On Satanic's paper the pastel would shine brighter than the page: tint the paper instead.
+        color = if (isAgedPaper()) androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.surfaceContainerHighest, Color.hsv(hue, 0.6f, 0.72f), 0.4f)
+        else Color.hsv(hue, if (dark) 0.45f else 0.18f, if (dark) 0.32f else 0.97f),
         modifier = if (onClick != null) Modifier.clip(RoundedCornerShape(50)).clickable { onClick(genre) } else Modifier,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)) {
