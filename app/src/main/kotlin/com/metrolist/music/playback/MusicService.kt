@@ -2661,6 +2661,14 @@ class MusicService :
             // A VK upload (from VK's own lists or the source search) is a VK catalog track too.
             val likeId = catalogId ?: com.metrolist.music.resolver.FallbackIds.catalogIdOf(songEntity.id)
                 ?.takeIf { it.startsWith(com.metrolist.music.catalog.VkCatalog.TRACK_PREFIX) }
+                // "Every linked account": a plain YouTube video (no catalog track behind it) is a
+                // YouTube Music track too, so the like reaches a linked YouTube that isn't the main one.
+                ?: songEntity.id.takeIf { id ->
+                    com.metrolist.music.catalog.MainAccount.likeMode.value == com.metrolist.music.catalog.MainAccount.LikeMode.ALL &&
+                        com.metrolist.music.catalog.Catalog.state.value.youtubeConnected &&
+                        !com.metrolist.music.resolver.SourceSearch.isSourceTrack(id) &&
+                        com.metrolist.music.catalog.YtmCatalog.isVideoId(id)
+                }
             // A like kept in the app alone is looked up in the main account's catalog right away:
             // found, the account's version is liked there and this copy goes to "Local".
             if (liked && catalogId == null) {

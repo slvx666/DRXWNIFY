@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="video_clip_watch_online">Смотреть онлайн</string>
+    <string name="video_clip_watch_saved">Смотреть</string>
+    <string name="video_clip_downloaded">Скачано</string>
+    <string name="video_clip_gone">Скачанного клипа больше нет — скачайте заново</string>
+    <string name="video_clip_play_failed">Не удалось воспроизвести видео: %s</string>
+    <string name="video_clip_retry">Повторить</string>
+    <string name="video_clip_share">Отправить</string>
+    <string name="video_clip_rotate">Повернуть</string>
+</resources>

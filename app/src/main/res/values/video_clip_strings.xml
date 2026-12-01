@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="video_clip_watch_online">Watch online</string>
+    <string name="video_clip_watch_saved">Watch</string>
+    <string name="video_clip_downloaded">Downloaded</string>
+    <string name="video_clip_gone">The saved clip is gone — download it again</string>
+    <string name="video_clip_play_failed">Could not play the video: %s</string>
+    <string name="video_clip_retry">Try again</string>
+    <string name="video_clip_share">Share</string>
+    <string name="video_clip_rotate">Rotate</string>
+</resources>

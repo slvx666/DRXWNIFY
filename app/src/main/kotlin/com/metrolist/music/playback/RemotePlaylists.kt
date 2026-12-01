@@ -127,7 +127,9 @@ object RemotePlaylists {
         MetadataSource.SPOTIFY -> Catalog.state.value.spotifyConnected
         MetadataSource.YANDEX -> YandexMusic.isAuthenticated()
         MetadataSource.VK -> VkCatalog.isAuthenticated
-        MetadataSource.YOUTUBE -> com.metrolist.music.catalog.YtmCatalog.isAuthenticated
+        // Nothing is created in YouTube Music from the app's playlists or from another account
+        // (the owner's choice, 2026-11-30): its own library stays its own.
+        MetadataSource.YOUTUBE -> false
     }
 
     /** Queues the app playlists [localIds] for creating in [target] (the main account by default). */

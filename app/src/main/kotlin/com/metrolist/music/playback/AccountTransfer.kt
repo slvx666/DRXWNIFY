@@ -60,6 +60,8 @@ object AccountTransfer {
         tracks: List<SpotifyTrack>,
     ) {
         val to = Catalog.source ?: return
+        // Playlists, albums and likes are not carried from another account into YouTube Music.
+        if (to == MetadataSource.YOUTUBE) return
         if (isRunning) return
         _progress.value = Progress(from, to, playlists.size + albums.size + tracks.size)
         scope.launch {

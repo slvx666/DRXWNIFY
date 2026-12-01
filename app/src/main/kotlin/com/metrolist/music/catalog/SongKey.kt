@@ -31,11 +31,21 @@ object SongKey {
     }
 
     /** Versions filed by [title], for looking a song up among many. */
-    class Index(versions: Iterable<Pair<String, Version>>) {
-        private val byTitle: Map<String, List<Version>> =
-            versions.filter { it.first.isNotEmpty() }.groupBy({ it.first }, { it.second })
+    class Index private constructor(private val byTitle: Map<String, List<Version>>) {
+        constructor(versions: Iterable<Pair<String, Version>>) :
+            this(versions.filter { it.first.isNotEmpty() }.groupBy({ it.first }, { it.second }))
 
         val isEmpty: Boolean get() = byTitle.isEmpty()
+
+        /**
+         * This index with one more version (an existing one with the same id replaced). Nothing is
+         * normalised again: a like made in the app must not redo thousands of titles on the main thread.
+         */
+        fun plus(title: String, version: Version): Index {
+            if (title.isEmpty()) return this
+            val same = byTitle[title].orEmpty().filter { it.id != version.id }
+            return Index(byTitle + (title to (same + version)))
+        }
 
         /** The versions here of the song [title] by [artists], [durationSec] long ([exceptId] left out). */
         fun versionsOf(title: String, artists: List<String>, durationSec: Int, exceptId: String? = null): List<Version> {

@@ -57,6 +57,15 @@
             android:excludeFromRecents="true"
             android:process=":crash" />
 
+        <!-- The music video player (online or the saved clip). Handles rotation itself, so turning
+             the phone neither restarts the clip nor looks the stream up again. -->
+        <activity
+            android:name=".ui.video.VideoClipActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Metrolist"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:supportsPictureInPicture="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -449,11 +458,12 @@
 
         <receiver
             android:name=".playback.alarm.MusicAlarmRescheduleReceiver"
-            android:directBootAware="true"
             android:enabled="true"
             android:exported="true">
+            <!-- Not direct-boot aware: the locked-boot broadcast woke the whole app before the phone was
+                 unlocked, and App.onCreate then crashed on SharedPreferences (seen 2026-11-29). The
+                 alarms are put back on BOOT_COMPLETED, right after the unlock. -->
             <intent-filter>
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />

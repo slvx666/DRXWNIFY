@@ -1227,13 +1227,28 @@ class HomeViewModel @Inject constructor(
                         (prefs[SpotifyHomeOnlyKey] ?: false).toString(),
                         (prefs[SpotifyAccessTokenKey] ?: "").isNotEmpty().toString(),
                         (prefs[YandexAccessTokenKey] ?: "").isNotEmpty().toString(),
-                        // Another main account: the page is built anew for it.
-                        prefs[com.metrolist.music.constants.PrimaryMetadataSourceKey].orEmpty(),
+                        // Another main account: the page is built anew for it (see the catalog's
+                        // own watch below, which also sees the account losing its role by signing out).
                     ).joinToString("|")
                 }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
+                    load()
+                }
+        }
+
+        // The main account itself, as the catalog resolves it: signing out of YouTube Music (or any
+        // main account) hands the role to another one without touching the "primary" setting, so
+        // the page above would stay as it was. Rebuilt at once, its saved personal rows renewed.
+        viewModelScope.launch(Dispatchers.IO) {
+            com.metrolist.music.catalog.Catalog.awaitAccounts()
+            com.metrolist.music.catalog.Catalog.state
+                .map { s -> "${s.source?.name}|${s.youtubeConnected}" }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    com.metrolist.music.home.HomeFeed.markStale()
                     load()
                 }
         }

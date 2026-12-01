@@ -114,9 +114,12 @@ object SpotifyLikeCache {
     /** A version just liked in the app: its song lights up everywhere before the list is read again. */
     fun noteSong(id: String, title: String, artists: List<String>, durationSec: Int) {
         if (id.isBlank()) return
-        notedSongs[id] = com.metrolist.music.catalog.SongKey.title(title) to
+        val entry = com.metrolist.music.catalog.SongKey.title(title) to
             com.metrolist.music.catalog.SongKey.Version(id, com.metrolist.music.catalog.SongKey.artists(artists), durationSec)
-        rebuildSongs(_likedTracks.value)
+        notedSongs[id] = entry
+        // Added to the index as it is, not rebuilt from the whole list (up to thousands of tracks) on
+        // every like: that rebuild, on the main thread, froze the screen for most of a second.
+        songs = songs.plus(entry.first, entry.second)
         // No redraw asked here: the like's own [setLiked], right after, changes the set.
     }
 

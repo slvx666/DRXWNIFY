@@ -78,6 +78,7 @@ object AccountLikes {
             if (state.spotifyConnected) put("spotify", ::spotify)
             if (state.yandexConnected) put("yandex", ::yandex)
             if (VkMusic.isReady) put("vk", ::vk)
+            if (state.youtubeConnected) put("youtube", ::youtube)
         }
         val fresh = coroutineScope {
             sources.mapValues { (name, fetch) ->
@@ -119,6 +120,28 @@ object AccountLikes {
         if (!YandexMusic.isAuthenticated()) return null
         val tracks = pages { offset -> YandexMusic.likedSongs(PAGE, offset) } ?: return null
         val artists = YandexMusic.likedArtists().getOrNull().orEmpty().map { it.first.name }
+        return Likes(tracks, artists)
+    }
+
+    /**
+     * YouTube Music: "Liked music" and the followed artists. Names only (YouTube's ids are not the
+     * catalog ids the taste is looked up with), so a track liked here and on Spotify counts once.
+     */
+    private suspend fun youtube(): Likes? {
+        if (!YtmCatalog.isAuthenticated) return null
+        val tracks = mutableListOf<Track>()
+        var offset = 0
+        while (offset < MAX_TRACKS) {
+            val page = YtmCatalog.likedSongs(PAGE, offset).getOrElse { if (offset == 0) return null else break }
+            page.items.forEach { saved ->
+                val t = saved.track
+                tracks += Track(t.name, t.artists.take(2).map { null to it.name })
+            }
+            offset += PAGE
+            if (page.items.isEmpty() || offset >= page.total) break
+        }
+        val artists = YtmCatalog.library("").getOrNull().orEmpty()
+            .filter { it.kind == SpotifyLibraryEntry.Kind.ARTIST }.map { it.name }
         return Likes(tracks, artists)
     }
 

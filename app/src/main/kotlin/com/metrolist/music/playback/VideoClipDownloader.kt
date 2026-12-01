@@ -63,11 +63,76 @@ object VideoClipDownloader {
     val running: StateFlow<Map<String, Float>> = _running
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http = OkHttpClient.Builder()
+
+    /** Shared with the in-app player (one connection pool for the lookups, downloads and watching). */
+    internal val http = OkHttpClient.Builder()
         .proxy(YouTube.proxy)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    // ---- Watching -------------------------------------------------------------------------------
+
+    /** Clips saved by the app: video id -> the saved file's uri, kept across launches. */
+    private val _saved = MutableStateFlow<Map<String, String>>(emptyMap())
+    val saved: StateFlow<Map<String, String>> = _saved
+
+    @Volatile private var savedLoaded = false
+
+    private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun loadSaved(context: Context) {
+        if (savedLoaded) return
+        savedLoaded = true
+        _saved.value = prefs(context).all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+    }
+
+    private fun rememberSaved(context: Context, videoId: String, uri: Uri) {
+        loadSaved(context)
+        prefs(context).edit().putString(videoId, uri.toString()).apply()
+        _saved.value = _saved.value + (videoId to uri.toString())
+    }
+
+    private fun forgetSaved(context: Context, videoId: String) {
+        prefs(context).edit().remove(videoId).apply()
+        _saved.value = _saved.value - videoId
+    }
+
+    /** The saved file of [videoId] while it is still there (deleted from the gallery: forgotten). */
+    suspend fun savedUri(context: Context, videoId: String): Uri? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        loadSaved(context)
+        val uri = _saved.value[videoId]?.let(Uri::parse) ?: return@withContext null
+        val there = runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true }.getOrDefault(false)
+        if (!there) forgetSaved(context, videoId)
+        uri.takeIf { there }
+    }
+
+    /**
+     * Streams resolved lately, by video and height: watching and then downloading the same clip (or
+     * opening it again) asks YouTube once. googlevideo addresses live about six hours.
+     */
+    private val streamCache = java.util.concurrent.ConcurrentHashMap<String, Pair<YTPlayerUtils.VideoDownload, Long>>()
+
+    suspend fun streams(videoId: String, maxHeight: Int, fresh: Boolean = false): Result<YTPlayerUtils.VideoDownload> {
+        val key = "$videoId|$maxHeight"
+        if (fresh) streamCache.remove(key)
+        streamCache[key]?.let { (d, at) -> if (System.currentTimeMillis() - at < STREAM_TTL_MS) return Result.success(d) }
+        return YTPlayerUtils.videoDownloadStreams(videoId, maxHeight).onSuccess { streamCache[key] = it to System.currentTimeMillis() }
+    }
+
+    /**
+     * A new address for the stream [old] belonged to (the same format, by its itag), when googlevideo
+     * stopped serving the old one mid-watch. Blocking: called on the player's loading thread.
+     */
+    fun freshAddress(videoId: String, maxHeight: Int, old: Uri): Uri? = runCatching {
+        val itag = old.getQueryParameter("itag")?.toIntOrNull() ?: return null
+        val d = kotlinx.coroutines.runBlocking { streams(videoId, maxHeight, fresh = true) }.getOrNull() ?: return null
+        when (itag) {
+            d.video.itag -> Uri.parse(d.videoUrl)
+            d.audio.itag -> Uri.parse(d.audioUrl)
+            else -> null
+        }
+    }.getOrNull()
 
     private val OFFICIAL = Regex("official (music )?video|music video|\\bmv\\b|клип|official clip", RegexOption.IGNORE_CASE)
     private val NOT_A_CLIP = Regex(
@@ -180,7 +245,7 @@ object VideoClipDownloader {
             val work = File(appContext.cacheDir, "clip_${candidate.videoId}").also { it.mkdirs() }
             try {
                 notifyProgress(appContext.getString(R.string.video_clip_preparing), null)
-                val streams = YTPlayerUtils.videoDownloadStreams(candidate.videoId, maxHeight).getOrThrow()
+                val streams = streams(candidate.videoId, maxHeight).getOrThrow()
                 val videoExt = if (streams.video.mimeType.startsWith("video/mp4")) "mp4" else "webm"
                 val audioExt = if (streams.audio.mimeType.startsWith("audio/mp4")) "m4a" else "webm"
                 val videoFile = File(work, "v.$videoExt")
@@ -215,11 +280,13 @@ object VideoClipDownloader {
                     error("ffmpeg ${session.returnCode}: ${session.allLogsAsString?.takeLast(300)}")
                 }
                 val uri = save(appContext, joined, "${sanitize(fileTitle)} [$label].$outExt", if (mp4) "video/mp4" else "video/x-matroska")
+                rememberSaved(appContext, candidate.videoId, uri)
                 notifications.cancel(notificationId)
+                // Tapped: watched in the app's own player (seek, share), not handed to the gallery.
                 val open = PendingIntent.getActivity(
                     appContext, notificationId,
-                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, if (mp4) "video/mp4" else "video/*")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+                    com.metrolist.music.ui.video.VideoClipActivity.local(appContext, uri, fileTitle, candidate.videoId)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
                 notifications.notify(
@@ -312,6 +379,8 @@ object VideoClipDownloader {
         )
     }
 
+    private const val PREFS = "video_clips"
+    private const val STREAM_TTL_MS = 3L * 60 * 60 * 1000
     private const val CHANNEL_ID = "video_clips"
     private const val NOTIFICATION_BASE = 0x5C1_0000
     private const val CHUNK = 8L * 1024 * 1024

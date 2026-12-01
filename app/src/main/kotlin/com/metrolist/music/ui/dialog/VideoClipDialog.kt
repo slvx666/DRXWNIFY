@@ -30,12 +30,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,13 +57,17 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.metrolist.music.R
 import com.metrolist.music.playback.VideoClipDownloader
+import com.metrolist.music.ui.video.VideoClipActivity
 import com.metrolist.music.utils.makeTimeString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * "Download the music video": the clips YouTube has for the track, each with its frame, and under
- * them the quality (1080p unless changed). The download runs on with a notification.
+ * them the quality (1080p unless changed). The picked clip can be watched online at once (nothing
+ * saved) or downloaded; the download runs on with a notification, its progress shows on the clip's
+ * row, and once saved the clip is watched from the file in the app's own player.
  */
 @Composable
 fun VideoClipDialog(
@@ -75,6 +82,11 @@ fun VideoClipDialog(
     var selected by remember { mutableStateOf<String?>(null) }
     var height by remember { mutableIntStateOf(VideoClipDownloader.DEFAULT_HEIGHT) }
     var preview by remember { mutableStateOf<VideoClipDownloader.Candidate?>(null) }
+    val running by VideoClipDownloader.running.collectAsState()
+    val saved by VideoClipDownloader.saved.collectAsState()
+    val scope = rememberCoroutineScope()
+    val fileTitle = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ")
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { VideoClipDownloader.loadSaved(context) } }
 
     LaunchedEffect(title, artist) {
         candidates = withContext(Dispatchers.IO) {
@@ -106,7 +118,13 @@ fun VideoClipDialog(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                     ) {
                         items(candidates, key = { it.videoId }) { clip ->
-                            ClipRow(clip, isSelected = clip.videoId == selected, onLongClick = { preview = clip }) { selected = clip.videoId }
+                            ClipRow(
+                                clip,
+                                isSelected = clip.videoId == selected,
+                                progress = running[clip.videoId],
+                                downloaded = clip.videoId in saved,
+                                onLongClick = { preview = clip },
+                            ) { selected = clip.videoId }
                         }
                     }
                 }
@@ -134,16 +152,44 @@ fun VideoClipDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = selected != null,
-                onClick = {
-                    val clip = candidates.firstOrNull { it.videoId == selected } ?: return@TextButton
-                    VideoClipDownloader.start(context, clip, height, listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - "))
-                    Toast.makeText(context, R.string.video_clip_started, Toast.LENGTH_SHORT).show()
-                    onDismiss()
-                },
-                shape = com.metrolist.music.ui.theme.tuiButtonShape(),
-            ) { Text(stringResource(R.string.action_download)) }
+            val clip = candidates.firstOrNull { it.videoId == selected }
+            Row {
+                // Online: straight from YouTube at the height above, nothing saved.
+                TextButton(
+                    enabled = clip != null,
+                    onClick = {
+                        val c = clip ?: return@TextButton
+                        context.startActivity(VideoClipActivity.online(context, c.videoId, fileTitle, height))
+                    },
+                    shape = com.metrolist.music.ui.theme.tuiButtonShape(),
+                ) { Text(stringResource(R.string.video_clip_watch_online)) }
+                when {
+                    // Saved already: watched from the file (seek, share), not downloaded twice.
+                    clip != null && clip.videoId in saved -> TextButton(
+                        onClick = {
+                            scope.launch {
+                                val uri = VideoClipDownloader.savedUri(context, clip.videoId)
+                                if (uri != null) {
+                                    context.startActivity(VideoClipActivity.local(context, uri, fileTitle, clip.videoId))
+                                } else {
+                                    Toast.makeText(context, R.string.video_clip_gone, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        shape = com.metrolist.music.ui.theme.tuiButtonShape(),
+                    ) { Text(stringResource(R.string.video_clip_watch_saved)) }
+
+                    else -> TextButton(
+                        enabled = clip != null && clip.videoId !in running,
+                        onClick = {
+                            val c = clip ?: return@TextButton
+                            VideoClipDownloader.start(context, c, height, fileTitle)
+                            Toast.makeText(context, R.string.video_clip_started, Toast.LENGTH_SHORT).show()
+                        },
+                        shape = com.metrolist.music.ui.theme.tuiButtonShape(),
+                    ) { Text(stringResource(R.string.action_download)) }
+                }
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss, shape = com.metrolist.music.ui.theme.tuiButtonShape()) { Text(stringResource(android.R.string.cancel)) } },
     )
@@ -154,7 +200,14 @@ fun VideoClipDialog(
 }
 
 @Composable
-private fun ClipRow(clip: VideoClipDownloader.Candidate, isSelected: Boolean, onLongClick: () -> Unit, onClick: () -> Unit) {
+private fun ClipRow(
+    clip: VideoClipDownloader.Candidate,
+    isSelected: Boolean,
+    progress: Float?,
+    downloaded: Boolean,
+    onLongClick: () -> Unit,
+    onClick: () -> Unit,
+) {
     val accent = MaterialTheme.colorScheme.primary
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -208,6 +261,22 @@ private fun ClipRow(clip: VideoClipDownloader.Candidate, isSelected: Boolean, on
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            when {
+                // Downloading: the share done (or a running bar while looking up / joining).
+                progress != null -> if (progress >= 0f) {
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                }
+
+                downloaded -> Text(
+                    stringResource(R.string.video_clip_downloaded),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
     }
 }

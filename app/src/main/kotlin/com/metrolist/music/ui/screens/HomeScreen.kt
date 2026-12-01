@@ -255,6 +255,19 @@ sealed class HomeSection(
     data object Concerts : HomeSection("concerts", 0)
 }
 
+/**
+ * A section of YouTube's own feed that is a chart ("Trending songs", "Top 100", "Popular…"): the
+ * page of a YouTube Music main account is the listener's recommendations only, never these.
+ */
+internal fun isChartSection(title: String): Boolean {
+    val t = title.lowercase()
+    return listOf(
+        "chart", "чарт", "trending", "в тренде", "тренд", "popular", "популярн", "billboard",
+        "топ ", "топ-", "top 1", "top 2", "top 5", "top songs", "top tracks", "top music", "top hits",
+        "хит", "hits",
+    ).any { it in t }
+}
+
 @Composable
 fun CommunityPlaylistCard(
     item: CommunityPlaylistItem,
@@ -773,6 +786,10 @@ fun HomeScreen(
     val accountImageUrl by viewModel.accountImageUrl.collectAsState()
     val innerTubeCookie by rememberPreference(InnerTubeCookieKey, "")
     val youtubeSignedIn = innerTubeCookie.isNotEmpty()
+    // YouTube Music the main account: its feed is shown without the chart rows; the chips and the
+    // moods-and-genres grid stay, as for any YouTube sign-in.
+    val catalogState by com.metrolist.music.catalog.Catalog.state.collectAsState()
+    val youtubeMain = catalogState.source == com.metrolist.music.constants.MetadataSource.YOUTUBE
     val (randomizeHomeOrder) = rememberPreference(RandomizeHomeOrderKey, true)
 
     val isLoggedIn =
@@ -1128,6 +1145,7 @@ fun HomeScreen(
             starterPicks,
             newcomer,
             youtubeSignedIn,
+            youtubeMain,
         ) {
             // A newcomer's page is only the starter rows and what friends play (see StarterPicks).
             if (newcomer) {
@@ -1175,8 +1193,11 @@ fun HomeScreen(
 
             // YouTube's own feed and its moods are generic hits and charts without a YouTube sign-in:
             // the page shows the listener's rows only (or the starter ones), never those.
-            if (youtubeSignedIn) homePage?.sections?.indices?.forEach { i ->
-                list.add(HomeSection.HomePageSection(i))
+            if (youtubeSignedIn) homePage?.sections?.let { sections ->
+                sections.indices.forEach { i ->
+                    if (youtubeMain && isChartSection(sections[i].title)) return@forEach
+                    list.add(HomeSection.HomePageSection(i))
+                }
             }
 
             if (youtubeSignedIn && !isSpotifyHomeOnly && explorePage?.moodAndGenres != null) list.add(HomeSection.MoodAndGenres)

@@ -251,8 +251,8 @@ fun MusicSourcesSettings(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("${index + 1}. ${stringResource(title)}")
-                        // VK: the source with the most music and the best quality.
-                        if (id == AudioProviderId.VK) {
+                        // VK and YouTube: the sources with the most music (VK also the best quality).
+                        if (id == AudioProviderId.VK || id == AudioProviderId.YOUTUBE) {
                             Icon(
                                 painterResource(R.drawable.crown),
                                 contentDescription = null,

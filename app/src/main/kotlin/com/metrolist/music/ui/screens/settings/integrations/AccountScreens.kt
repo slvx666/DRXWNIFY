@@ -183,7 +183,8 @@ fun AccountCommonSettings(navController: NavController, service: MetadataSource,
         onClick = { showLikeMode = true },
     )
 
-    if (main != null && !isMain) {
+    // Nothing is carried over into YouTube Music (it stays as it is); the other way round is fine.
+    if (main != null && !isMain && main != MetadataSource.YOUTUBE) {
         PreferenceGroupTitle(title = stringResource(R.string.account_section_transfer))
         PreferenceEntry(
             title = { Text(stringResource(R.string.transfer_from_to, stringResource(serviceNameRes(service)), stringResource(serviceNameRes(main)))) },

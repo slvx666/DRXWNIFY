@@ -681,6 +681,20 @@ class SyncUtils @Inject constructor(
         !com.metrolist.music.catalog.Catalog.isActive ||
             com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.YOUTUBE
 
+    /**
+     * YouTube's albums, artists, playlists and library songs come into the app only while YouTube is
+     * the main account (or no music account is linked), like its likes: beside Spotify they filled the
+     * local collection with a second library. The YouTube tab of the library reads the account itself
+     * (YtmCatalog.library), not the database, so it loses nothing. Podcasts, episodes and the
+     * playlists the user marked for auto-sync are YouTube-only and still come.
+     */
+    private suspend fun youTubeLibraryKept(what: String): Boolean {
+        com.metrolist.music.catalog.Catalog.awaitAccounts()
+        if (youTubeIsMain()) return true
+        Timber.i("YouTube $what not synced: another account is the main one")
+        return false
+    }
+
     private fun spotifyIsMain(): Boolean =
         com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.SPOTIFY
 
@@ -913,6 +927,7 @@ class SyncUtils @Inject constructor(
             Timber.w("Skipping syncLibrarySongs - user not logged in")
             return@withContext
         }
+        if (!youTubeLibraryKept("syncLibrarySongs")) return@withContext
 
         updateState { copy(librarySongs = SyncStatus.Syncing, currentOperation = "Syncing library songs") }
 
@@ -972,6 +987,7 @@ class SyncUtils @Inject constructor(
             Timber.w("Skipping syncUploadedSongs - user not logged in")
             return@withContext
         }
+        if (!youTubeLibraryKept("syncUploadedSongs")) return@withContext
 
         updateState { copy(uploadedSongs = SyncStatus.Syncing, currentOperation = "Syncing uploaded songs") }
 
@@ -1036,6 +1052,7 @@ class SyncUtils @Inject constructor(
             Timber.w("Skipping syncLikedAlbums - user not logged in")
             return@withContext
         }
+        if (!youTubeLibraryKept("syncLikedAlbums")) return@withContext
 
         updateState { copy(likedAlbums = SyncStatus.Syncing, currentOperation = "Syncing liked albums") }
 
@@ -1097,6 +1114,7 @@ class SyncUtils @Inject constructor(
             Timber.w("Skipping syncUploadedAlbums - user not logged in")
             return@withContext
         }
+        if (!youTubeLibraryKept("syncUploadedAlbums")) return@withContext
 
         updateState { copy(uploadedAlbums = SyncStatus.Syncing, currentOperation = "Syncing uploaded albums") }
 
@@ -1158,6 +1176,7 @@ class SyncUtils @Inject constructor(
             Timber.w("Skipping syncArtistsSubscriptions - user not logged in")
             return@withContext
         }
+        if (!youTubeLibraryKept("syncArtistsSubscriptions")) return@withContext
 
         updateState { copy(artists = SyncStatus.Syncing, currentOperation = "Syncing artist subscriptions") }
 
@@ -1989,6 +2008,7 @@ class SyncUtils @Inject constructor(
             Timber.w("Skipping syncSavedPlaylists - user not logged in")
             return@withContext
         }
+        if (!youTubeLibraryKept("syncSavedPlaylists")) return@withContext
 
         updateState { copy(playlists = SyncStatus.Syncing, currentOperation = "Syncing saved playlists") }
 
