@@ -400,9 +400,65 @@ class MusicService :
         muted: Boolean = isMuted.value,
         sleepTimerMultiplier: Float = sleepTimerVolumeMultiplier.value,
         focusMultiplier: Float = audioFocusVolumeMultiplier.value,
+        clipMultiplier: Float = clipFade,
     ): Float {
         if (muted) return 0f
-        return (volume * sleepTimerMultiplier * focusMultiplier).coerceIn(0f, 1f)
+        return (volume * sleepTimerMultiplier * focusMultiplier * clipMultiplier).coerceIn(0f, 1f)
+    }
+
+    /** The music fading under a music video watched in the app (1 = full volume). */
+    private var clipFade = 1f
+    /** The music was playing when the video opened, so it comes back when the video closes. */
+    private var clipPausedMusic = false
+    private var clipFadeJob: kotlinx.coroutines.Job? = null
+
+    private suspend fun fadeClip(from: Float, to: Float, ms: Long) {
+        val steps = 40
+        for (i in 1..steps) {
+            val t = i / steps.toFloat()
+            // Ease out: the change is heard at once and settles softly.
+            clipFade = from + (to - from) * (1f - (1f - t) * (1f - t))
+            applyEffectiveVolume()
+            delay(ms / steps)
+        }
+    }
+
+    /**
+     * A music video opens in the app: the music fades out and pauses, instead of the abrupt stop
+     * the video's audio focus caused. [clipClosed] brings it back the same way.
+     */
+    fun clipOpened() {
+        clipFadeJob?.cancel()
+        if (!player.isPlaying) {
+            clipFade = 1f
+            applyEffectiveVolume()
+            return
+        }
+        clipPausedMusic = true
+        clipFadeJob = scope.launch {
+            fadeClip(clipFade, 0f, CLIP_FADE_OUT_MS)
+            pauseCause = "a music video opened in the app — comes back when it closes"
+            player.pause()
+        }
+    }
+
+    /** The music video closed: the music it paused fades back in (left alone if paused since). */
+    fun clipClosed() {
+        if (!clipPausedMusic) {
+            // Called twice (back, then the screen's end): the fade already under way goes on.
+            if (clipFadeJob?.isActive != true && clipFade != 1f) { clipFade = 1f; applyEffectiveVolume() }
+            return
+        }
+        clipFadeJob?.cancel()
+        clipPausedMusic = false
+        clipFadeJob = scope.launch {
+            if (!player.isPlaying) {
+                clipFade = 0f
+                applyEffectiveVolume()
+                if (castConnectionHandler?.isCasting?.value != true) player.play()
+            }
+            fadeClip(clipFade, 1f, CLIP_FADE_IN_MS)
+        }
     }
 
     private fun applyEffectiveVolume() {
@@ -543,6 +599,7 @@ class MusicService :
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        current = this
 
         // The user's hand-picked version couldn't play: say so instead of switching silently.
         scope.launch {
@@ -2000,6 +2057,31 @@ class MusicService :
             val radio = YouTubeQueue(endpoint = WatchEndpoint(videoId = seed))
             val items = usable(runCatching { kotlinx.coroutines.withTimeoutOrNull(NEXT_RADIO_TRY_MS) { withContext(Dispatchers.IO) { radio.getInitialStatus().items } } }.getOrNull().orEmpty())
             if (items.isNotEmpty()) return radio to items
+        }
+        // No catalog radio (the catalog limiting requests) and no video known for the track (it
+        // played from another source): the track itself found on YouTube by its name, and YouTube's
+        // radio from it. Before this the queue went straight to "For you" from the whole taste,
+        // and a shoegaze evening went on with metalcore (2026-12-01).
+        val named = seeds.mapNotNull { id ->
+            (0 until player.mediaItemCount).firstNotNullOfOrNull { i -> player.getMediaItemAt(i).takeIf { it.mediaId == id }?.metadata }
+        }
+        for (meta in named) {
+            val artist = meta.artists.firstOrNull()?.name.orEmpty()
+            if (meta.title.isBlank()) continue
+            val videoId = runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(NEXT_RADIO_TRY_MS) {
+                    withContext(Dispatchers.IO) {
+                        com.metrolist.innertube.YouTube.search("$artist ${meta.title}".trim(), com.metrolist.innertube.YouTube.SearchFilter.FILTER_SONG)
+                            .getOrNull()?.items?.filterIsInstance<com.metrolist.innertube.models.SongItem>()?.firstOrNull()?.id
+                    }
+                }
+            }.getOrNull() ?: continue
+            val radio = YouTubeQueue(endpoint = WatchEndpoint(videoId = videoId))
+            val items = usable(runCatching { kotlinx.coroutines.withTimeoutOrNull(NEXT_RADIO_TRY_MS) { withContext(Dispatchers.IO) { radio.getInitialStatus().items } } }.getOrNull().orEmpty())
+            if (items.isNotEmpty()) {
+                AudioDiagnostics.info("no catalog radio for '${meta.title}': YouTube's radio from it instead")
+                return radio to items
+            }
         }
         if (com.metrolist.music.catalog.Catalog.isActive) {
             val forYou = com.metrolist.music.playback.queues.ForYouQueue(
@@ -6043,6 +6125,7 @@ class MusicService :
 
     override fun onDestroy() {
         isRunning = false
+        if (current === this) current = null
         recoveryDone()
         preCacheJob?.cancel()
         // Friends see the music stop now, not a "playing" that never ends.
@@ -7169,5 +7252,13 @@ class MusicService :
         @Volatile
         var isRunning = false
             private set
+
+        /** The running service, for the in-app music video (fades the music under it). */
+        @Volatile
+        var current: MusicService? = null
+            private set
+
+        private const val CLIP_FADE_OUT_MS = 900L
+        private const val CLIP_FADE_IN_MS = 1_400L
     }
 }

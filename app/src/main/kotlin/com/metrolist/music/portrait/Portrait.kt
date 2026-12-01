@@ -82,7 +82,9 @@ object PortraitBuilder {
             .asSequence()
             .filter { it.event.timestamp.isAfter(since) }
             // History from before the rule (any 30 s counted): flicked-past tracks left out here too.
-            .filter { com.metrolist.music.portrait.Listening.counts(it.event.playTime, it.song.song.duration * 1000L) }
+            // `kept`, not `counts`: the length saved now can differ from the one the play was judged
+            // by (unknown then, or a wrong one), and `counts` threw away whole weeks of real listening.
+            .filter { com.metrolist.music.portrait.Listening.kept(it.event.playTime, it.song.song.duration * 1000L) }
             .mapNotNull { e ->
                 val song = e.song
                 val artist = song.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -127,7 +129,9 @@ object PortraitBuilder {
             val newLikes = likes.filter { it.at in fromMs until toMs }
             val chosen = inRange.count { !it.radio }
             val hours = inRange.sumOf { it.ms } / 3_600_000.0
-            val enoughListening = hours >= minHours && chosen >= minPlays
+            // Radio plays still count for "enough" (weighted down in the tops below): a week of 3000
+            // minutes mostly from the queue's continuation read as "too little listening".
+            val enoughListening = hours >= minHours && (chosen >= minPlays || inRange.size >= minPlays * 2)
             if (!enoughListening && newLikes.size < minLikes) return null
 
             val artistScore = HashMap<String, Double>()

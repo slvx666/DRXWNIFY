@@ -695,6 +695,13 @@ class SyncUtils @Inject constructor(
         return false
     }
 
+    /** An account's "added at" ("2024-05-01T10:00:00Z" and the like) as a local time, or null. */
+    private fun likedAtOf(at: String): LocalDateTime? = runCatching {
+        java.time.OffsetDateTime.parse(at).atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime()
+    }.recoverCatching {
+        java.time.Instant.parse(at).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
+    }.getOrNull()
+
     private fun spotifyIsMain(): Boolean =
         com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.SPOTIFY
 
@@ -1522,13 +1529,18 @@ class SyncUtils @Inject constructor(
                     // Unliked here a moment ago: Spotify's list read above may not know it yet.
                     if (com.metrolist.music.playback.SpotifyLikeCache.recentChoice(r.track.id) == false) return@forEachIndexed
                     try {
-                        val timestamp = oldestLike[r.track.id] ?: now.minusSeconds(index.toLong())
+                        // When the like was given: the account's own date, or the app's when older
+                        // (liked here first). "Now" only when neither is known: a whole list read
+                        // dated every old like this month (the month's "top by likes" showed them).
+                        val added = addedAtOf[r.track.id]?.let(::likedAtOf)
+                        val known = listOfNotNull(oldestLike[r.track.id], added).minOrNull()
+                        val timestamp = known ?: now.minusSeconds(index.toLong())
                         val existing = existingByYtId[r.metadata.id]
                         if (existing == null) {
                             insert(r.metadata) { it.copy(liked = true, likedDate = timestamp) }
                         } else if (!existing.song.liked) {
                             update(existing.song.copy(liked = true, likedDate = timestamp))
-                        } else if (existing.song.likedDate != timestamp && oldestLike[r.track.id] != null) {
+                        } else if (existing.song.likedDate != timestamp && known != null) {
                             update(existing.song.copy(likedDate = timestamp))
                         }
                     } catch (e: Exception) {
@@ -1607,11 +1619,7 @@ class SyncUtils @Inject constructor(
                     val metadata = spotifyMapper.persistWithoutResolving(track)
                     val row = database.getSongsByIds(listOf(metadata.id)).firstOrNull() ?: return@runCatching
                     if (row.song.liked) return@runCatching
-                    val date = addedAtOf[track.id]?.let { at ->
-                        runCatching {
-                            java.time.OffsetDateTime.parse(at).atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime()
-                        }.getOrNull()
-                    } ?: now.minusSeconds(index.toLong())
+                    val date = addedAtOf[track.id]?.let(::likedAtOf) ?: now.minusSeconds(index.toLong())
                     database.withTransaction { update(row.song.copy(liked = true, likedDate = date)) }
                     restored++
                 }.onFailure { Timber.w(it, "Spotify likes: no row for ${track.id}") }
@@ -1643,6 +1651,7 @@ class SyncUtils @Inject constructor(
         updateState { copy(likedSongs = SyncStatus.Syncing, currentOperation = "Syncing ${main.name} liked songs") }
         try {
             val remote = mutableListOf<com.metrolist.spotify.models.SpotifyTrack>()
+            val likedAt = HashMap<String, LocalDateTime>()
             var offset = 0
             var total = 0
             while (offset < 20_000) {
@@ -1652,6 +1661,7 @@ class SyncUtils @Inject constructor(
                     return@withContext
                 }
                 remote += page.items.map { it.track }.filter { it.id.isNotBlank() }
+                page.items.forEach { item -> item.addedAt?.let(::likedAtOf)?.let { likedAt[item.track.id] = it } }
                 total = page.total
                 offset += 50
                 if (page.items.isEmpty() || offset >= total) break
@@ -1685,10 +1695,19 @@ class SyncUtils @Inject constructor(
                 val metadata = runCatching { spotifyMapper.persistWithoutResolving(track) }.getOrNull() ?: return@forEachIndexed
                 val row = database.getSongsByIds(listOf(metadata.id)).firstOrNull() ?: return@forEachIndexed
                 if (!row.song.liked) {
-                    database.withTransaction { update(row.song.copy(liked = true, likedDate = now.minusSeconds(index.toLong()))) }
+                    val date = likedAt[track.id] ?: now.minusSeconds(index.toLong())
+                    database.withTransaction { update(row.song.copy(liked = true, likedDate = date)) }
                     added++
                 }
             }
+            // Likes dated later than the account says they were given (an earlier full read put
+            // "now" on all of them): their real date back, so a month counts only its own likes.
+            val redated = localLiked.mapNotNull { song ->
+                val at = catalogOf[song.id]?.let { likedAt[it] } ?: return@mapNotNull null
+                val own = song.song.likedDate ?: return@mapNotNull null
+                if (own > at) song.song.copy(likedDate = at) else null
+            }
+            if (redated.isNotEmpty()) database.withTransaction { redated.forEach { update(it) } }
             // Gone from the account (not a like made here a moment ago, not with the list cut short).
             var removed = 0
             if (complete) {

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -46,6 +47,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -133,12 +136,15 @@ class VideoClipActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
     private var videoId: String? = null
     private var title: String = ""
-    private var online = false
+    private var online by mutableStateOf(false)
     private var maxHeight = VideoClipDownloader.DEFAULT_HEIGHT
 
     private var loading by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
     private var landscape by mutableStateOf(false)
+    /** The controls are up: the status bar comes and goes with them, as in Telegram. */
+    private var controlsShown = true
+    private var height by mutableIntStateOf(VideoClipDownloader.DEFAULT_HEIGHT)
     private var wasPlaying = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -150,6 +156,13 @@ class VideoClipActivity : ComponentActivity() {
         title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         online = intent.getBooleanExtra(EXTRA_ONLINE, false)
         maxHeight = intent.getIntExtra(EXTRA_HEIGHT, VideoClipDownloader.DEFAULT_HEIGHT)
+        height = maxHeight
+        // Back (the system swipe too) stops the clip first: a playing decoder held the closing
+        // screen's surface and the return to the chat stuttered while it let go.
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = close()
+        })
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { VideoClipDownloader.loadSaved(this@VideoClipActivity) }
 
         player = ExoPlayer.Builder(this)
             .setLoadControl(
@@ -157,10 +170,12 @@ class VideoClipActivity : ComponentActivity() {
                     .setBufferDurationsMs(MIN_BUFFER_MS, MAX_BUFFER_MS, 1_500, 3_000)
                     .build(),
             )
-            // The music pauses for the clip (audio focus), and headphones pulled out pause the clip.
+            // No audio focus of its own: the app's music fades out for the clip and back in after it
+            // (MusicService.clipOpened / clipClosed) instead of stopping dead. Headphones pulled out
+            // still pause the clip.
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-                true,
+                false,
             )
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(SEEK_MS)
@@ -174,16 +189,29 @@ class VideoClipActivity : ComponentActivity() {
             }
 
             override fun onPlayerError(e: PlaybackException) {
+                timber.log.Timber.w(e, "VideoClip: playback failed (%s)", if (online) videoId else intent.data)
                 error = e.cause?.message ?: e.errorCodeName
             }
         })
 
         landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         applyBars()
+        com.metrolist.music.playback.MusicService.current?.clipOpened()
         open(resumeAt = 0L)
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
+                val savedMap by VideoClipDownloader.saved.collectAsState()
+                val runningMap by VideoClipDownloader.running.collectAsState()
+                // The file this clip has on the phone (downloaded, or the one being watched), and
+                // its quality from its name ("Title [480p].mp4").
+                val fileUri = (if (!online) intent.data else null) ?: videoId?.let { savedMap[it] }?.let(Uri::parse)
+                val fileQuality by androidx.compose.runtime.produceState<String?>(null, fileUri) {
+                    value = fileUri?.let { uri ->
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { qualityOf(uri) }
+                    }
+                }
+                val id = videoId
                 VideoClipScreen(
                     player = player,
                     title = title,
@@ -191,9 +219,28 @@ class VideoClipActivity : ComponentActivity() {
                     error = error,
                     landscape = landscape,
                     onRetry = { open(resumeAt = player.currentPosition, fresh = true) },
-                    onBack = { finish() },
-                    onShare = ::share,
+                    onBack = ::close,
                     onRotate = ::rotate,
+                    onControls = { shown ->
+                        controlsShown = shown
+                        applyBars()
+                    },
+                    menu = ClipMenu(
+                        heights = if (online) VideoClipDownloader.HEIGHTS.sortedDescending() else emptyList(),
+                        height = height,
+                        onHeight = ::changeHeight,
+                        canSave = id != null || fileUri != null,
+                        saved = fileUri != null,
+                        savedQuality = fileQuality,
+                        saving = id?.let { runningMap[it] },
+                        onSave = ::saveToPhone,
+                        canSend = id != null,
+                        onSend = ::sendToChats,
+                        canCopy = id != null,
+                        onCopy = ::copyLink,
+                        canSendFile = fileUri != null,
+                        onSendFile = { fileUri?.let(::sendFile) },
+                    ),
                 )
             }
         }
@@ -212,6 +259,19 @@ class VideoClipActivity : ComponentActivity() {
         val id = videoId ?: run { error = "no video"; return }
         loading = true
         lifecycleScope.launch {
+            // Downloaded already: the file plays, nothing is fetched again.
+            if (!fresh) {
+                VideoClipDownloader.savedUri(this@VideoClipActivity, id)?.let { saved ->
+                    online = false
+                    intent.data = saved
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    loading = false
+                    player.setMediaItem(MediaItem.fromUri(saved), resumeAt)
+                    player.prepare()
+                    player.play()
+                    return@launch
+                }
+            }
             VideoClipDownloader.streams(id, maxHeight, fresh).onSuccess { d ->
                 // Ranged pieces from googlevideo (it refuses a request without a range), and a new
                 // address of the same stream when the old one is spent mid-watch.
@@ -219,17 +279,87 @@ class VideoClipActivity : ComponentActivity() {
                     OkHttpDataSource.Factory(VideoClipDownloader.http),
                     freshAddress = { _, old -> VideoClipDownloader.freshAddress(id, maxHeight, old) },
                 )
-                val sources = ProgressiveMediaSource.Factory(http)
-                val merged = MergingMediaSource(
-                    sources.createMediaSource(MediaItem.fromUri(d.videoUrl)),
-                    sources.createMediaSource(MediaItem.fromUri(d.audioUrl)),
-                )
+                // What was watched stays in a small cache, kept by video and stream (the address
+                // changes every time): opening the clip again plays from it instead of reloading.
+                fun cached(url: String, part: String) = ProgressiveMediaSource.Factory(
+                    VideoClipDownloader.cachedSource(http, "clip:$id:$part:${Uri.parse(url).getQueryParameter("itag") ?: maxHeight}"),
+                ).createMediaSource(MediaItem.fromUri(url))
+                val merged = MergingMediaSource(cached(d.videoUrl, "v"), cached(d.audioUrl, "a"))
                 player.setMediaSource(merged, resumeAt)
                 player.prepare()
                 player.play()
             }.onFailure { error = it.message ?: it.javaClass.simpleName }
             loading = false
         }
+    }
+
+    /** Stops the clip, then closes (see the back callback). */
+    private fun close() {
+        player.stop()
+        com.metrolist.music.playback.MusicService.current?.clipClosed()
+        // The bars come back while the video is still up, so the screen under it doesn't relayout
+        // for them during the closing animation.
+        controlsShown = true
+        if (!landscape) applyBars()
+        finish()
+    }
+
+    /** Another height for the online stream, from where it is now. */
+    private fun changeHeight(h: Int) {
+        if (!online || h == height) return
+        height = h
+        maxHeight = h
+        open(resumeAt = player.currentPosition)
+    }
+
+    /** The clip as a file in Movies/Drxwnify, at the height watched (progress in a notification). */
+    private fun saveToPhone() {
+        val id = videoId ?: return
+        VideoClipDownloader.start(
+            this,
+            VideoClipDownloader.Candidate(id, title, "", (player.duration / 1000).toInt().takeIf { it > 0 }, "https://i.ytimg.com/vi/$id/hqdefault.jpg"),
+            height,
+            title.ifBlank { id },
+        )
+        android.widget.Toast.makeText(this, R.string.video_clip_started, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** The app's own share sheet (to chats, as a link, as the file) over the screen it came from. */
+    /** The clip's link to a chat: the chats open on "Forward to…", a tap on one sends it. */
+    private fun sendToChats() {
+        val id = videoId ?: return
+        com.metrolist.music.friends.ChatHub.startForwardText(listOf(title, "https://youtu.be/$id").filter { it.isNotBlank() }.joinToString("\n"))
+        runCatching {
+            startActivity(
+                Intent(this, com.metrolist.music.MainActivity::class.java)
+                    .putExtra(com.metrolist.music.MainActivity.EXTRA_ROUTE, "chats")
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            )
+        }
+        close()
+    }
+
+    /** The downloaded file itself, to any app. */
+    private fun sendFile(uri: Uri) {
+        val send = Intent(Intent.ACTION_SEND).setType(contentResolver.getType(uri) ?: "video/*")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .putExtra(Intent.EXTRA_TITLE, title)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(Intent.createChooser(send, getString(R.string.video_clip_send_file))) }
+    }
+
+    /** "480p" from the saved file's name ("Title [480p].mp4"), or null. */
+    private fun qualityOf(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) Regex("\\[(\\d{3,4}p)]").find(c.getString(0).orEmpty())?.groupValues?.get(1) else null
+        }
+    }.getOrNull()
+
+    private fun copyLink() {
+        val id = videoId ?: return
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(title, "https://youtu.be/$id"))
+        android.widget.Toast.makeText(this, R.string.link_copied, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun share() {
@@ -262,12 +392,20 @@ class VideoClipActivity : ComponentActivity() {
         applyBars()
     }
 
-    /** Lying on its side the clip takes the whole screen; upright the bars stay. */
+    /**
+     * Lying on its side the clip takes the whole screen; upright the bars come and go with the
+     * controls (hidden controls, nothing over the picture).
+     */
     private fun applyBars() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (landscape) controller.hide(WindowInsetsCompat.Type.systemBars())
+        if (landscape || !controlsShown) controller.hide(WindowInsetsCompat.Type.systemBars())
         else controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (isFinishing) player.stop()
     }
 
     override fun onStop() {
@@ -283,6 +421,8 @@ class VideoClipActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // Closed some other way than back (the system took it away): the music still comes back.
+        com.metrolist.music.playback.MusicService.current?.clipClosed()
         player.release()
         super.onDestroy()
     }
@@ -297,8 +437,9 @@ private fun VideoClipScreen(
     landscape: Boolean,
     onRetry: () -> Unit,
     onBack: () -> Unit,
-    onShare: () -> Unit,
     onRotate: () -> Unit,
+    onControls: (Boolean) -> Unit,
+    menu: ClipMenu,
 ) {
     var isPlaying by remember { mutableStateOf(player.isPlaying) }
     var buffering by remember { mutableStateOf(false) }
@@ -325,10 +466,12 @@ private fun VideoClipScreen(
     }
 
     var controls by remember { mutableStateOf(true) }
+    LaunchedEffect(controls) { onControls(controls) }
+    var menuOpen by remember { mutableStateOf(false) }
     // Any touch on the controls restarts their timer.
     var touched by remember { mutableIntStateOf(0) }
-    LaunchedEffect(controls, isPlaying, touched) {
-        if (controls && isPlaying) {
+    LaunchedEffect(controls, isPlaying, touched, menuOpen) {
+        if (controls && isPlaying && !menuOpen) {
             delay(3_000)
             controls = false
         }
@@ -381,8 +524,9 @@ private fun VideoClipScreen(
             },
     ) {
         AndroidView(
+            // No clearing on release: the player lets the surface go when it is released (clearing
+            // it here waited on the decoder, on the main thread, as the screen closed).
             factory = { context -> SurfaceView(context).also { player.setVideoSurfaceView(it) } },
-            onRelease = { player.clearVideoSurfaceView(it) },
             modifier = Modifier.align(Alignment.Center).aspectRatio(aspect, matchHeightConstraintsFirst = aspect < maxWidth / maxHeight),
         )
 
@@ -440,15 +584,18 @@ private fun VideoClipScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = {
-                        speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; 2f -> 0.75f; else -> 1f }
-                        player.setPlaybackSpeed(speed)
-                        touched++
-                    }) {
-                        Text(if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x", color = Color.White)
-                    }
-                    IconButton(onClick = { onShare(); touched++ }) {
-                        Icon(painterResource(R.drawable.share), contentDescription = stringResource(R.string.video_clip_share), tint = Color.White)
+                    // Settings, as in Telegram's player: a small menu by the button.
+                    Box {
+                        IconButton(onClick = { menuOpen = true; touched++ }) {
+                            Icon(painterResource(R.drawable.settings), contentDescription = stringResource(R.string.video_clip_settings), tint = Color.White)
+                        }
+                        ClipSettingsMenu(
+                            expanded = menuOpen,
+                            onDismiss = { menuOpen = false; touched++ },
+                            speed = speed,
+                            onSpeed = { speed = it; player.setPlaybackSpeed(it) },
+                            menu = menu,
+                        )
                     }
                     IconButton(onClick = { onRotate(); touched++ }) {
                         Icon(painterResource(R.drawable.fullscreen), contentDescription = stringResource(R.string.video_clip_rotate), tint = Color.White)
@@ -520,6 +667,166 @@ private fun VideoClipScreen(
                         ),
                     )
                 }
+            }
+        }
+    }
+}
+
+
+/** What the settings menu offers and does (the activity's side of it). */
+private class ClipMenu(
+    /** Online heights to pick from (empty for a saved file). */
+    val heights: List<Int>,
+    val height: Int,
+    val onHeight: (Int) -> Unit,
+    val canSave: Boolean,
+    val saved: Boolean,
+    /** The downloaded file's quality ("480p"), shown by "Downloaded". */
+    val savedQuality: String?,
+    /** Being downloaded: its share done (0..1), below 0 while it is still starting; null when not. */
+    val saving: Float?,
+    val onSave: () -> Unit,
+    val canSend: Boolean,
+    val onSend: () -> Unit,
+    val canCopy: Boolean,
+    val onCopy: () -> Unit,
+    val canSendFile: Boolean,
+    val onSendFile: () -> Unit,
+)
+
+private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
+private fun speedLabel(v: Float) = if (v % 1f == 0f) "${v.toInt()}x" else "${v}x"
+
+/**
+ * The player's settings, as in Telegram: speed and quality open their own list in the same small
+ * menu (with a way back), then save, send, copy the link and share elsewhere.
+ */
+@Composable
+private fun ClipSettingsMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    speed: Float,
+    onSpeed: (Float) -> Unit,
+    menu: ClipMenu,
+) {
+    // 0 the main list, 1 speeds, 2 heights.
+    var page by remember { mutableIntStateOf(0) }
+    LaunchedEffect(expanded) { if (!expanded) page = 0 }
+    val dim = Color.White.copy(alpha = 0.6f)
+    androidx.compose.material3.DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(14.dp),
+        containerColor = Color(0xF2202020),
+    ) {
+        @Composable
+        fun Item(text: String, icon: Int?, trailing: String? = null, checked: Boolean = false, onClick: () -> Unit) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text(text, color = Color.White) },
+                leadingIcon = if (icon != null) {
+                    { Icon(painterResource(icon), null, tint = Color.White, modifier = Modifier.size(22.dp)) }
+                } else null,
+                trailingIcon = if (checked || trailing != null) {
+                    {
+                        if (checked) Icon(painterResource(R.drawable.check), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        else Text(trailing.orEmpty(), color = dim, style = MaterialTheme.typography.labelLarge)
+                    }
+                } else null,
+                onClick = onClick,
+            )
+        }
+        when (page) {
+            1 -> {
+                Item(stringResource(R.string.video_clip_speed), R.drawable.arrow_back) { page = 0 }
+                androidx.compose.material3.HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                SPEEDS.forEach { v ->
+                    Item(if (v == 1f) stringResource(R.string.video_clip_speed_normal) else speedLabel(v), null, checked = v == speed) {
+                        onSpeed(v)
+                        onDismiss()
+                    }
+                }
+            }
+            2 -> {
+                Item(stringResource(R.string.video_clip_quality), R.drawable.arrow_back) { page = 0 }
+                androidx.compose.material3.HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                menu.heights.forEach { h ->
+                    Item("${h}p", null, checked = h == menu.height) {
+                        menu.onHeight(h)
+                        onDismiss()
+                    }
+                }
+            }
+            else -> {
+                Item(stringResource(R.string.video_clip_speed), R.drawable.speed, trailing = speedLabel(speed)) { page = 1 }
+                if (menu.heights.isNotEmpty()) {
+                    Item(stringResource(R.string.video_clip_quality), R.drawable.tune, trailing = "${menu.height}p") { page = 2 }
+                }
+                if (menu.canSave || menu.canSend || menu.canCopy) {
+                    androidx.compose.material3.HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                }
+                if (menu.canSave) {
+                    val saving = menu.saving
+                    when {
+                        saving != null -> {
+                            Item(
+                                stringResource(R.string.video_clip_saving),
+                                R.drawable.download,
+                                trailing = if (saving >= 0f) "${(saving * 100).toInt()}%" else null,
+                            ) {}
+                            // A thin bar right under "Download", as in Telegram.
+                            val bar = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 6.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
+                            if (saving >= 0f) {
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { saving.coerceIn(0f, 1f) },
+                                    modifier = bar,
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                    drawStopIndicator = {},
+                                )
+                            } else {
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    modifier = bar,
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                )
+                            }
+                        }
+                        // "Downloaded ✓" with the file's quality beside it, so it's clear what is watched and sent.
+                        menu.saved -> androidx.compose.material3.DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(stringResource(R.string.video_clip_saved_already), color = Color.White)
+                                    Icon(
+                                        painterResource(R.drawable.check),
+                                        null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 6.dp).size(18.dp),
+                                    )
+                                }
+                            },
+                            leadingIcon = { Icon(painterResource(R.drawable.download), null, tint = Color.White, modifier = Modifier.size(22.dp)) },
+                            trailingIcon = if (menu.savedQuality != null) {
+                                {
+                                    Text(
+                                        menu.savedQuality,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier
+                                            .background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            } else null,
+                            onClick = onDismiss,
+                        )
+                        // The menu stays open: the bar under the item shows the download.
+                        else -> Item(stringResource(R.string.video_clip_save), R.drawable.download) { menu.onSave() }
+                    }
+                }
+                if (menu.canSend) Item(stringResource(R.string.video_clip_send), R.drawable.chat_bubble) { onDismiss(); menu.onSend() }
+                if (menu.canCopy) Item(stringResource(R.string.copy_link), R.drawable.link) { menu.onCopy(); onDismiss() }
+                if (menu.canSendFile) Item(stringResource(R.string.video_clip_send_file), R.drawable.share) { onDismiss(); menu.onSendFile() }
             }
         }
     }

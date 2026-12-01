@@ -112,6 +112,9 @@ class App :
 
         Timber.plant(Timber.DebugTree())
 
+        // Hearts with their times, for the month's "top by likes" (see LikeJournal).
+        com.metrolist.music.catalog.LikeJournal.init(this)
+
         // Start mirroring DataStore into an in-memory snapshot so subsequent synchronous
         // `dataStore.get(...)` calls (used in Composables and Service lifecycle) don't
         // hit disk. Kicked off before any other initialization so the snapshot is

@@ -62,7 +62,7 @@
         <activity
             android:name=".ui.video.VideoClipActivity"
             android:exported="false"
-            android:theme="@style/Theme.Metrolist"
+            android:theme="@style/Theme.Metrolist.VideoClip"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:supportsPictureInPicture="false" />
 

@@ -135,12 +135,13 @@ object VkMusic {
         }
 
     /**
-     * Where a heart on a VK track goes: into the user's VK music (true) or, like the other sources,
-     * only into the app's "Local" (false). Settings → Music sources.
+     * Whether a heart on a VK track can reach the user's VK music: with their own account, yes.
+     * Whether it does is the VK account's "Where likes go" (MainAccount.LikeMode), like any account;
+     * the old separate switch (Music sources) overrode that unseen, and its saved value is ignored.
      */
     @Volatile
     var likesToAccount: Boolean = true
-        get() = field && ownAccount
+        get() = ownAccount
 
     @Volatile
     private var myOwnerId: Long? = null

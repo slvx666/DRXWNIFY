@@ -8,4 +8,12 @@
     <string name="video_clip_retry">Повторить</string>
     <string name="video_clip_share">Отправить</string>
     <string name="video_clip_rotate">Повернуть</string>
+    <string name="video_clip_settings">Настройки</string>
+    <string name="video_clip_speed">Скорость</string>
+    <string name="video_clip_speed_normal">Обычная</string>
+    <string name="video_clip_send">Отправить в чаты</string>
+    <string name="video_clip_save">Сохранить на телефон</string>
+    <string name="video_clip_saved_already">Скачано</string>
+    <string name="video_clip_send_file">Отправить файлом</string>
+    <string name="video_clip_saving">Скачивается…</string>
 </resources>

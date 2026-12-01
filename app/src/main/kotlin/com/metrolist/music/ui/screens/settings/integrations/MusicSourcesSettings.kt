@@ -162,7 +162,26 @@ fun MusicSourcesSettings(
             },
         )
 
-        // The main account: any of the linked ones (Spotify, Yandex Music, VK).
+        // YouTube Music and VK are music accounts too (likes, library, main account): listed with the
+        // others, each opening its own page.
+        PreferenceEntry(
+            title = { Text(stringResource(R.string.youtube_music)) },
+            description = stringResource(if (catalogState.youtubeConnected) R.string.login_connected else R.string.not_connected),
+            icon = { Icon(painterResource(R.drawable.youtube_music), null) },
+            onClick = { navController.navigate("settings/integrations/youtube") },
+        )
+        PreferenceEntry(
+            title = { Text(stringResource(R.string.vk_music_name)) },
+            description = stringResource(if (catalogState.isConnected(MetadataSource.VK)) R.string.login_connected else R.string.not_connected),
+            icon = { Icon(painterResource(R.drawable.vk_music), null) },
+            onClick = {
+                navController.navigate(
+                    if (catalogState.isConnected(MetadataSource.VK)) "settings/integrations/account/VK" else "settings/vk/login",
+                )
+            },
+        )
+
+        // The main account: any of the linked ones (Spotify, Yandex Music, YouTube Music, VK).
         val severalConnected = catalogState.connected.size > 1
         PreferenceEntry(
             title = { Text(stringResource(R.string.data_source_account)) },
@@ -312,17 +331,8 @@ fun MusicSourcesSettings(
                     },
                 )
             }
-            if (id == AudioProviderId.VK && vkToken.isNotEmpty()) {
-                // Where hearts on VK tracks go: the user's VK music, or the app's "Local" only.
-                PreferenceEntry(
-                    title = { Text(stringResource(R.string.vk_likes_to_account)) },
-                    description = stringResource(
-                        if (vkLikesToAccount) R.string.vk_likes_to_account_on else R.string.vk_likes_to_account_off,
-                    ),
-                    icon = { Spacer(Modifier.size(24.dp)) },
-                    trailingContent = { com.metrolist.music.ui.theme.ThemedSwitch(checked = vkLikesToAccount, onCheckedChange = setVkLikesToAccount) },
-                )
-            }
+            // Where hearts on VK tracks go is the VK account's own "Where likes go" (its page in
+            // Integrations); the separate switch here overrode it unseen and is gone.
             if (id == AudioProviderId.SOULSEEK) {
                 PreferenceEntry(
                     title = { Text(if (slskReady) slskUser else stringResource(R.string.soulseek_login)) },

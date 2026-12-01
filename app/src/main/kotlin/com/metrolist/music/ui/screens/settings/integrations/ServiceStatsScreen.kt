@@ -282,88 +282,43 @@ private suspend fun spotifyStory(
     val genres = MonthReview.genrePortrait(weights)
     val songs = genreSongs(genres, tops.tracks.map { it.id to it.artists.firstOrNull()?.name })
 
+    // Liked artists of the period: the hearts pressed in it, from the app's like journal. Neither the
+    // songs' saved like dates (rewritten by syncs) nor Spotify's "added at" (moving local likes there
+    // saved them anew) can tell when a like was given; a period the journal doesn't cover gets no
+    // such page instead of a made-up one (2026-12-01).
     val likedArtists = runCatching {
-        // Active artists the user actually listened to during this period
-        val activeArtists = (tops.artists.map { it.name.trim().lowercase() } +
-            tops.tracks.flatMap { it.artists.map { a -> a.name.trim().lowercase() } }).filter { it.isNotBlank() }.toSet()
-
-        // 1. Check which of the user's top tracks in this period are in "Liked Songs"
-        val topTrackIds = tops.tracks.map { it.id }.filter { it.isNotBlank() }
-        val savedMap = com.metrolist.spotify.Spotify.tracksSaved(topTrackIds).getOrDefault(emptyMap())
-        val likedTopTracks = tops.tracks.filter { savedMap[it.id] == true }
-
-        // Track IDs liked per artist (using lowercase keys for matching)
-        val artistLikedIds = HashMap<String, MutableSet<String>>()
-        val artistDisplayNames = HashMap<String, String>()
-
-        for (track in likedTopTracks) {
-            val artistName = track.artists.firstOrNull()?.name?.trim().orEmpty()
-            if (artistName.isNotBlank()) {
-                val key = artistName.lowercase()
-                artistDisplayNames.putIfAbsent(key, artistName)
-                artistLikedIds.getOrPut(key) { mutableSetOf() }.add(track.id)
-            }
+        val now = System.currentTimeMillis()
+        val from = when (range) {
+            ServiceStats.Range.SHORT -> now - 28L * 24 * 60 * 60 * 1000
+            ServiceStats.Range.MEDIUM -> now - 180L * 24 * 60 * 60 * 1000
+            ServiceStats.Range.LONG -> 0L
         }
-
-        // 2. Also check recent liked songs from Spotify library (for active artists only)
-        val cutoff = when (range) {
-            ServiceStats.Range.SHORT -> java.time.Instant.now().minus(java.time.Duration.ofDays(28))
-            ServiceStats.Range.MEDIUM -> java.time.Instant.now().minus(java.time.Duration.ofDays(180))
-            ServiceStats.Range.LONG -> java.time.Instant.EPOCH
-        }
-
-        val maxPages = if (range == ServiceStats.Range.LONG) 4 else 2
-        var offset = 0
-        val pageSize = 50
-        while (offset < maxPages * pageSize) {
-            val page = com.metrolist.spotify.Spotify.likedSongs(limit = pageSize, offset = offset).getOrNull() ?: break
-            val items = page.items
-            if (items.isEmpty()) break
-            var reachedEnd = false
-            for (item in items) {
-                allSpotifyTracks.putIfAbsent(item.track.id, item.track)
-                val artistName = item.track.artists.firstOrNull()?.name?.trim().orEmpty()
-                val key = artistName.lowercase()
-                // Strictly only artists the user listened to in this period
-                if (key.isBlank() || key !in activeArtists) continue
-
-                val instant = item.addedAt?.let { ts ->
-                    runCatching { java.time.Instant.parse(ts) }.getOrNull()
-                }
-                if (range == ServiceStats.Range.LONG || instant == null || instant.isAfter(cutoff)) {
-                    artistDisplayNames.putIfAbsent(key, artistName)
-                    artistLikedIds.getOrPut(key) { mutableSetOf() }.add(item.track.id)
-                } else {
-                    reachedEnd = true
-                }
-            }
-            if (reachedEnd || items.size < pageSize) break
-            offset += pageSize
-        }
-
-        artistLikedIds.entries
-            .filter { it.value.isNotEmpty() }
+        val ids = com.metrolist.music.catalog.LikeJournal.likedIn(from, now + 60_000L) ?: return@runCatching emptyList()
+        if (ids.isEmpty()) return@runCatching emptyList()
+        database.getSongsByIds(ids.toList())
+            .filter { it.song.liked && it.artists.firstOrNull()?.name?.isNotBlank() == true }
+            .groupBy { it.artists.first().name.trim().lowercase() }
+            .entries
             .sortedWith(
-                compareByDescending<Map.Entry<String, Set<String>>> { it.value.size }
+                compareByDescending<Map.Entry<String, List<com.metrolist.music.db.entities.Song>>> { it.value.size }
                     .thenBy { entry ->
                         val idx = tops.artists.indexOfFirst { it.name.trim().equals(entry.key, ignoreCase = true) }
                         if (idx >= 0) idx else 999
-                    }
+                    },
             )
             .take(10)
-            .map { (key, trackIds) ->
-                val displayName = artistDisplayNames[key] ?: key
+            .map { (key, songs) ->
                 val artistObj = tops.artists.firstOrNull { it.name.trim().equals(key, ignoreCase = true) }
-                val topTrack = tops.tracks.firstOrNull { it.id in trackIds }
-                    ?: tops.tracks.firstOrNull { t -> t.artists.any { it.name.trim().equals(key, ignoreCase = true) } }
-                    ?: trackIds.firstNotNullOfOrNull { allSpotifyTracks[it] }
+                val first = songs.first()
                 MonthReview.Item(
-                    title = displayName,
+                    title = first.artists.first().name.trim(),
                     subtitle = null,
-                    count = trackIds.size,
+                    count = songs.size,
                     image = artistObj?.let { biggest(it.images) }
-                        ?: biggest(topTrack?.album?.images),
-                    songId = topTrack?.id ?: trackIds.firstOrNull(),
+                        ?: songs.firstNotNullOfOrNull { it.artists.firstOrNull()?.thumbnailUrl }
+                        ?: first.song.thumbnailUrl,
+                    // The story plays by catalog id (looked up in Spotify), not the app's song id.
+                    songId = com.metrolist.music.resolver.FallbackIds.catalogIdOf(first.id) ?: first.id,
                 )
             }
     }.getOrDefault(emptyList())

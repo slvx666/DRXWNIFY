@@ -8,4 +8,12 @@
     <string name="video_clip_retry">Try again</string>
     <string name="video_clip_share">Share</string>
     <string name="video_clip_rotate">Rotate</string>
+    <string name="video_clip_settings">Settings</string>
+    <string name="video_clip_speed">Speed</string>
+    <string name="video_clip_speed_normal">Normal</string>
+    <string name="video_clip_send">Send to chats</string>
+    <string name="video_clip_save">Save to phone</string>
+    <string name="video_clip_saved_already">Downloaded</string>
+    <string name="video_clip_send_file">Send as a file</string>
+    <string name="video_clip_saving">Downloading…</string>
 </resources>

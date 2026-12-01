@@ -68,6 +68,10 @@ object ShareSheet {
         val mediaId: String? = null,
         /** The tracks' song ids (rows already written), null when they can't go into a playlist. */
         val playlistSongIds: (suspend () -> List<String>)? = null,
+        /** Sent to a chat as text when there is no card for it (a music video's link). */
+        val chatText: String? = null,
+        /** A saved file of its own (a downloaded music video) with its type: "as a file" sends it. */
+        val file: Pair<android.net.Uri, String>? = null,
     )
 
     val request = MutableStateFlow<Request?>(null)
@@ -95,6 +99,21 @@ object ShareSheet {
 
     fun close() {
         request.value = null
+    }
+
+    /**
+     * A music video (YouTube [videoId]): its link to chats or anywhere, and the downloaded file
+     * itself when it was saved ([saved]).
+     */
+    fun openVideoClip(title: String, videoId: String, saved: android.net.Uri?, mime: String = "video/*") {
+        val link = "$title\nhttps://youtu.be/$videoId"
+        request.value = Request(
+            title = title,
+            music = emptyList(),
+            linkText = link,
+            chatText = link,
+            file = saved?.let { it to mime },
+        )
     }
 
     /** A track from the player: its card, its link, and its file when [downloadedId] is set. */
@@ -133,6 +152,7 @@ fun ShareSheetHost(navController: NavController) {
     val downloadUtil = LocalDownloadUtil.current
     val scope = rememberCoroutineScope()
     val profile by FriendsHub.profile.collectAsState()
+    val menuState = LocalMenuState.current
     val fileIds by produceState<List<String>?>(null, r) {
         value = r.files?.let { lookup -> withContext(Dispatchers.IO) { runCatching { lookup() }.getOrDefault(emptyList()) } }.orEmpty()
     }
@@ -156,11 +176,23 @@ fun ShareSheetHost(navController: NavController) {
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
             ) {
-                if (r.music.isNotEmpty() && profile != null) {
+                if ((r.music.isNotEmpty() || r.chatText != null) && profile != null) {
                     Option(R.drawable.chat_bubble, stringResource(R.string.share_to_chats)) {
-                        ChatHub.startForward(r.music)
+                        if (r.music.isNotEmpty()) ChatHub.startForward(r.music) else r.chatText?.let(ChatHub::startForwardText)
+                        // The menu it came from (and a dialog inside it, like the music video's) goes,
+                        // or it stays over the chats and "Forward to…" can't be seen or tapped.
+                        menuState.dismiss()
                         dismiss()
                         runCatching { navController.navigate("chats") }
+                    }
+                }
+                r.file?.let { (uri, mime) ->
+                    Option(R.drawable.download, stringResource(R.string.share_as_file)) {
+                        val send = Intent(Intent.ACTION_SEND).setType(mime)
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        runCatching { context.startActivity(Intent.createChooser(send, null)) }
+                        dismiss()
                     }
                 }
                 val ids = fileIds

@@ -26,4 +26,11 @@
         <item name="android:windowDisablePreview">true</item>
         <item name="android:windowAnimationStyle">@null</item>
     </style>
+
+    <!-- The music video: see-through window, so the screen under it isn't stopped and rebuilt on
+         return (closing the video stuttered while the chat and the mini player were rebuilt). -->
+    <style name="Theme.Metrolist.VideoClip">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
 </resources>

@@ -81,7 +81,10 @@ object VideoClipDownloader {
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    @Volatile private var appContext: Context? = null
+
     fun loadSaved(context: Context) {
+        appContext = context.applicationContext
         if (savedLoaded) return
         savedLoaded = true
         _saved.value = prefs(context).all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
@@ -98,6 +101,31 @@ object VideoClipDownloader {
         _saved.value = _saved.value - videoId
     }
 
+    /** Online clips watched lately (picture and sound), so opening one again doesn't reload it. */
+    private var streamFiles: androidx.media3.datasource.cache.SimpleCache? = null
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Synchronized
+    private fun streamFiles(context: Context): androidx.media3.datasource.cache.SimpleCache =
+        streamFiles ?: androidx.media3.datasource.cache.SimpleCache(
+            File(context.applicationContext.cacheDir, "clip_streams"),
+            androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(STREAM_CACHE_BYTES),
+            androidx.media3.database.StandaloneDatabaseProvider(context.applicationContext),
+        ).also { streamFiles = it }
+
+    /** [upstream] read through the clip cache, under [key] (the stream's address changes every time). */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun cachedSource(upstream: androidx.media3.datasource.DataSource.Factory, key: String): androidx.media3.datasource.DataSource.Factory {
+        val context = appContext ?: return upstream
+        return androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(streamFiles(context))
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheKeyFactory { key }
+            .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    private const val STREAM_CACHE_BYTES = 400L * 1024 * 1024
+
     /** The saved file of [videoId] while it is still there (deleted from the gallery: forgotten). */
     suspend fun savedUri(context: Context, videoId: String): Uri? = kotlinx.coroutines.withContext(Dispatchers.IO) {
         loadSaved(context)
@@ -113,12 +141,19 @@ object VideoClipDownloader {
      */
     private val streamCache = java.util.concurrent.ConcurrentHashMap<String, Pair<YTPlayerUtils.VideoDownload, Long>>()
 
-    suspend fun streams(videoId: String, maxHeight: Int, fresh: Boolean = false): Result<YTPlayerUtils.VideoDownload> {
-        val key = "$videoId|$maxHeight"
-        if (fresh) streamCache.remove(key)
-        streamCache[key]?.let { (d, at) -> if (System.currentTimeMillis() - at < STREAM_TTL_MS) return Result.success(d) }
-        return YTPlayerUtils.videoDownloadStreams(videoId, maxHeight).onSuccess { streamCache[key] = it to System.currentTimeMillis() }
-    }
+    // On IO whoever calls: the lookup makes blocking requests (NewPipe's signature timestamp, the
+    // stream check), and from the player's main thread they failed with NetworkOnMainThreadException.
+    suspend fun streams(videoId: String, maxHeight: Int, fresh: Boolean = false): Result<YTPlayerUtils.VideoDownload> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val key = "$videoId|$maxHeight"
+            if (fresh) streamCache.remove(key)
+            streamCache[key]?.let { (d, at) ->
+                if (System.currentTimeMillis() - at < STREAM_TTL_MS) return@withContext Result.success(d)
+            }
+            YTPlayerUtils.videoDownloadStreams(videoId, maxHeight)
+                .onSuccess { streamCache[key] = it to System.currentTimeMillis() }
+                .onFailure { Timber.w(it, "VideoClip: no streams for %s", videoId) }
+        }
 
     /**
      * A new address for the stream [old] belonged to (the same format, by its itag), when googlevideo

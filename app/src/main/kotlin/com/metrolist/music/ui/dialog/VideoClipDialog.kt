@@ -87,6 +87,10 @@ fun VideoClipDialog(
     val scope = rememberCoroutineScope()
     val fileTitle = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ")
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { VideoClipDownloader.loadSaved(context) } }
+    // "To chats" was picked in the share sheet: this dialog steps aside for the chat to pick.
+    val forwarding by com.metrolist.music.friends.ChatHub.forward.collectAsState()
+    val forwardAtOpen = remember { forwarding }
+    LaunchedEffect(forwarding) { if (forwarding != null && forwarding !== forwardAtOpen) onDismiss() }
 
     LaunchedEffect(title, artist) {
         candidates = withContext(Dispatchers.IO) {
@@ -124,6 +128,14 @@ fun VideoClipDialog(
                                 progress = running[clip.videoId],
                                 downloaded = clip.videoId in saved,
                                 onLongClick = { preview = clip },
+                                // The link to chats or anywhere; the file itself once downloaded.
+                                onShare = {
+                                    com.metrolist.music.ui.component.ShareSheet.openVideoClip(
+                                        title = clip.title,
+                                        videoId = clip.videoId,
+                                        saved = saved[clip.videoId]?.let(android.net.Uri::parse),
+                                    )
+                                },
                             ) { selected = clip.videoId }
                         }
                     }
@@ -206,6 +218,7 @@ private fun ClipRow(
     progress: Float?,
     downloaded: Boolean,
     onLongClick: () -> Unit,
+    onShare: () -> Unit,
     onClick: () -> Unit,
 ) {
     val accent = MaterialTheme.colorScheme.primary
@@ -277,6 +290,12 @@ private fun ClipRow(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
+        }
+        androidx.compose.material3.IconButton(onClick = onShare) {
+            androidx.compose.material3.Icon(
+                androidx.compose.ui.res.painterResource(R.drawable.share),
+                contentDescription = stringResource(R.string.share),
+            )
         }
     }
 }

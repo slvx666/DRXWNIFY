@@ -85,20 +85,12 @@ fun WelcomeDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(green, paperTone(Color(0xFF0B6E3A))))),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.spotify),
-                        contentDescription = null,
-                        tint = Color.Black,
-                        modifier = Modifier.size(40.dp),
-                    )
-                }
+                // The app's own street-art logo, cut out of its black square (no background of its own).
+                androidx.compose.foundation.Image(
+                    painter = painterResource(R.drawable.welcome_logo),
+                    contentDescription = null,
+                    modifier = Modifier.size(112.dp),
+                )
                 Spacer(Modifier.height(16.dp))
                 Text(
                     text = stringResource(R.string.welcome_title),

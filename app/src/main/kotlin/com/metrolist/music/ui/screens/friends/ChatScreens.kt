@@ -1032,8 +1032,21 @@ private fun MessageItem(
                                     CollectionCard(it, navController, textColor, onTap = pick, onHold = onHold)
                                 }
                             }
-                            if (m.text.isNotBlank()) {
-                                MessageText(m.text, textColor, Modifier.padding(top = if (music != null) 6.dp else 0.dp))
+                            // A YouTube link unfolds into the video, as in Telegram (a tap plays it here),
+                            // and the link itself is no longer written out: only the words around it.
+                            val video = remember(m.text) { youtubeVideoIn(m.text) }
+                            val words = remember(m.text, video) { if (video != null) textAroundVideo(m.text) else m.text }
+                            if (words.isNotBlank()) {
+                                MessageText(words, textColor, Modifier.padding(top = if (music != null) 6.dp else 0.dp))
+                            }
+                            if (video != null) {
+                                ChatVideoPreview(
+                                    videoId = video,
+                                    title = remember(m.text) { textAroundVideo(Stickers.plain(m.text)).lines().firstOrNull()?.trim() },
+                                    textColor = textColor,
+                                    onHold = onHold,
+                                    modifier = Modifier.padding(top = if (words.isNotBlank() || music != null) 6.dp else 0.dp),
+                                )
                             }
                             Box(Modifier.align(Alignment.End).padding(top = 2.dp)) { footer() }
                         }

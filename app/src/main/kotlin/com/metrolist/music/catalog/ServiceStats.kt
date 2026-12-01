@@ -374,18 +374,17 @@ object MonthReview {
         }
         val genreEarly = leading(inMonth.filter { it.event.timestamp < half })
         val genreLate = leading(inMonth.filter { it.event.timestamp >= half })
-        // Liked artists of the month: songs that were liked DURING this month (likedDate within the month),
-        // and whose primary artist (or the song itself) was actually listened to in this month.
-        // Grouped case-insensitively so case variants (e.g. scarlxrd / Scarlxrd) are merged.
-        val listenedArtistsLower = inMonth.mapNotNull(artistOf).filter { it.isNotBlank() }.map { it.lowercase() }.toSet()
-        val inMonthSongIds = inMonth.map { it.song.id }.toSet()
-        val allLiked = runCatching { database.likedSongsByCreateDateAsc().first() }.getOrDefault(emptyList())
-        val likedInMonth = allLiked.filter { song ->
-            song.song.liked &&
-            song.song.likedDate != null &&
-            song.song.likedDate >= start &&
-            song.song.likedDate < end &&
-            (song.id in inMonthSongIds || song.artists.firstOrNull()?.name?.trim()?.lowercase() in listenedArtistsLower)
+        // Liked artists of the month: the hearts pressed in it, from the like journal (the saved like
+        // dates were rewritten by syncs and can't tell). A month the journal doesn't cover gets no
+        // such page at all, rather than a made-up one.
+        val zone = java.time.ZoneId.systemDefault()
+        val journal = LikeJournal.likedIn(
+            start.atZone(zone).toInstant().toEpochMilli(),
+            end.atZone(zone).toInstant().toEpochMilli(),
+        )
+        val likedInMonth = if (journal.isNullOrEmpty()) emptyList() else {
+            runCatching { database.getSongsByIds(journal.toList()) }.getOrDefault(emptyList())
+                .filter { it.song.liked }
         }
         val likedArtists = likedInMonth
             .filter { it.artists.firstOrNull()?.name?.trim()?.isNotEmpty() == true }

@@ -81,6 +81,9 @@ data class SongEntity(
             likedDate = if (!liked) LocalDateTime.now() else null,
             inLibrary = if (!liked) inLibrary ?: LocalDateTime.now() else inLibrary,
         ).also {
+            // The listener's own heart (only their actions call this): its time goes to the journal
+            // the month's "top by likes" is counted from.
+            com.metrolist.music.catalog.LikeJournal.record(id, it.liked)
             CoroutineScope(Dispatchers.IO).launch {
                 YouTube.likeVideo(id, !liked)
             }

@@ -472,6 +472,11 @@ object ChatHub {
         _forward.value = music.map { Outgoing("", it) }.takeIf { it.isNotEmpty() }
     }
 
+    /** Forwards plain text (a link the app has no card for, e.g. a music video on YouTube). */
+    fun startForwardText(text: String) {
+        _forward.value = listOf(Outgoing(text, null)).takeIf { text.isNotBlank() }
+    }
+
     fun startForwardMessages(messages: List<ChatMessage>) {
         _forward.value = messages.sortedBy { it.ts }
             .map { Outgoing(it.text, ChatMusic.fromJson(it.music)) }
