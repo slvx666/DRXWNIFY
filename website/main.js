@@ -309,7 +309,7 @@ function renderTimeline(releases) {
   const root = $("#timeline");
   root.innerHTML = "";
   if (!releases.length) {
-    root.innerHTML = `<p class="timeline__loading">Не удалось загрузить список изменений. Он есть на <a href="${ghReleasesPage}" target="_blank" rel="noopener" style="color:var(--red)">GitHub</a>.</p>`;
+    root.innerHTML = `<p class="timeline__loading">Не удалось загрузить список изменений. Он есть на <a href="${ghReleasesPage}" target="_blank" rel="noopener" style="color:var(--accent)">GitHub</a>.</p>`;
     return;
   }
 
