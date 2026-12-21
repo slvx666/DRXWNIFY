@@ -8,6 +8,7 @@ package com.metrolist.music.viewmodels
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.metrolist.music.catalog.VkExclusions
 import com.metrolist.music.resolver.ProviderMatch
 import com.metrolist.music.resolver.SourceSearch
 import com.metrolist.music.resolver.VkMusic
@@ -15,7 +16,8 @@ import com.metrolist.music.resolver.providers.VkPlaylist
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -103,17 +105,29 @@ class VkLibraryViewModel @Inject constructor(
 
     /** Albums and playlists come in one VK list; the tabs split it. */
     val playlists = MutableStateFlow<List<VkPlaylist>>(emptyList())
-    val tracks = MutableStateFlow<List<ProviderMatch>>(emptyList())
+    private val rawTracks = MutableStateFlow(VkExclusions.session to emptyList<ProviderMatch>())
+    val tracks = combine(rawTracks, VkExclusions.version) { (session, list), _ ->
+        if (session != VkExclusions.session) emptyList()
+        else VkExclusions.visible(list) { "src:VK:" + it.trackId }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val isLoading = MutableStateFlow(true)
     val failed = MutableStateFlow(false)
 
     private var tracksLoaded = false
 
     init {
-        refresh()
         // An album saved or removed elsewhere (its page) shows up here without reopening the app.
         viewModelScope.launch {
-            VkMusic.libraryVersion.drop(1).collect { refresh() }
+            var session = VkExclusions.session
+            VkMusic.libraryVersion.collect {
+                if (session != VkExclusions.session) {
+                    session = VkExclusions.session
+                    tracksLoaded = false
+                    playlists.value = emptyList()
+                    rawTracks.value = session to emptyList()
+                }
+                if (VkExclusions.accountScope().isNotEmpty()) refresh() else isLoading.value = false
+            }
         }
     }
 
@@ -123,11 +137,13 @@ class VkLibraryViewModel @Inject constructor(
     }
 
     fun refresh() {
+        val session = VkExclusions.session
         viewModelScope.launch(Dispatchers.IO) {
             isLoading.value = true
             failed.value = false
-            VkMusic.myPlaylists()
-                .onSuccess { list ->
+            val result = VkMusic.myPlaylists()
+            if (session != VkExclusions.session) return@launch
+            result.onSuccess { list ->
                     // Known answers at once; the rest is worked out from their tracks below.
                     playlists.value = list.map { p -> VkMusic.knownKind(context, p)?.let { p.copy(isAlbum = it) } ?: p }
                 }
@@ -154,12 +170,14 @@ class VkLibraryViewModel @Inject constructor(
 
     private fun loadTracks() {
         tracksLoaded = true
+        val session = VkExclusions.session
         viewModelScope.launch(Dispatchers.IO) {
             isLoading.value = true
             failed.value = false
-            VkMusic.myTracks()
-                .onSuccess { found ->
-                    tracks.value = found
+            val result = VkMusic.myTracksSnapshot()
+            if (session != VkExclusions.session) return@launch
+            result.onSuccess { found ->
+                    rawTracks.value = session to found
                     SourceSearch.remember(found)
                 }
                 .onFailure {

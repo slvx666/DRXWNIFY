@@ -269,7 +269,8 @@ object VideoClipDownloader {
             val notificationId = NOTIFICATION_BASE + (candidate.videoId.hashCode() and 0xFFFF)
             fun notifyProgress(text: String, progress: Float?) {
                 val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
-                    .setSmallIcon(R.drawable.small_icon)
+                    .setSmallIcon(R.drawable.ic_stat_dx)
+                    .also { com.metrolist.music.utils.NotificationBranding.brand(it, appContext) }
                     .setContentTitle(fileTitle)
                     .setContentText(text)
                     .setOnlyAlertOnce(true)
@@ -327,7 +328,8 @@ object VideoClipDownloader {
                 notifications.notify(
                     notificationId,
                     NotificationCompat.Builder(appContext, CHANNEL_ID)
-                        .setSmallIcon(R.drawable.small_icon)
+                        .setSmallIcon(R.drawable.ic_stat_dx)
+                        .also { com.metrolist.music.utils.NotificationBranding.brand(it, appContext) }
                         .setContentTitle(fileTitle)
                         .setContentText(appContext.getString(R.string.video_clip_saved, label))
                         .setContentIntent(open)
@@ -339,7 +341,8 @@ object VideoClipDownloader {
                 notifications.notify(
                     notificationId,
                     NotificationCompat.Builder(appContext, CHANNEL_ID)
-                        .setSmallIcon(R.drawable.small_icon)
+                        .setSmallIcon(R.drawable.ic_stat_dx)
+                        .also { com.metrolist.music.utils.NotificationBranding.brand(it, appContext) }
                         .setContentTitle(fileTitle)
                         .setContentText(appContext.getString(R.string.video_clip_failed, t.message?.take(120).orEmpty()))
                         .setAutoCancel(true)

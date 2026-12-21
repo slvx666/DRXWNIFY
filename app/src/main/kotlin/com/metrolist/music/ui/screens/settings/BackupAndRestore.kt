@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -52,6 +53,7 @@ import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
+import com.metrolist.music.catalog.VkExclusions
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.IconButton
@@ -106,6 +108,8 @@ fun BackupAndRestore(
     var backupPreviewInfo by remember { mutableStateOf<BackupPreviewInfo?>(null) }
     var isLoadingAccountInfo by remember { mutableStateOf(false) }
     var accountCheckFailed by remember { mutableStateOf(false) }
+    var showVkExclusionsDialog by rememberSaveable { mutableStateOf(false) }
+    val vkExclusions by VkExclusions.entries.collectAsState()
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -211,6 +215,20 @@ fun BackupAndRestore(
                             importPlaylistFromCsv.launch(
                                 arrayOf("text/csv", "text/comma-separated-values", "application/csv", "text/plain"),
                             )
+                        },
+                    ),
+                    Material3SettingsItem(
+                        title = { Text(stringResource(R.string.vk_exclusions_title)) },
+                        icon = painterResource(R.drawable.vk_music),
+                        trailingContent = {
+                            Text(
+                                text = vkExclusions.size.toString(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        onClick = {
+                            showVkExclusionsDialog = true
                         },
                     ),
                 ),
@@ -468,5 +486,12 @@ fun BackupAndRestore(
                 }
             }
         }
+    }
+
+    if (showVkExclusionsDialog) {
+        VkExclusionsDialog(
+            entries = vkExclusions,
+            onDismiss = { showVkExclusionsDialog = false },
+        )
     }
 }

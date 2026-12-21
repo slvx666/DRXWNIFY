@@ -20,7 +20,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -60,9 +63,25 @@ constructor(
     private val _singles = MutableStateFlow<List<SpotifyAlbum>>(emptyList())
     val singles = _singles.asStateFlow()
 
-    /** Whether the linked Spotify account follows this artist (null = unknown / not linked). */
-    private val _isFollowing = MutableStateFlow<Boolean?>(null)
-    val isFollowing = _isFollowing.asStateFlow()
+    /** Whether the linked account follows this artist (null = unknown / not linked). */
+    val isFollowing = combine(
+        com.metrolist.music.catalog.Catalog.artistFollowState,
+        com.metrolist.music.catalog.Catalog.state,
+    ) { followMap, _ ->
+        if (com.metrolist.music.catalog.Catalog.canWrite(artistId)) {
+            followMap[artistId] ?: com.metrolist.music.catalog.Catalog.cachedFollowingArtist(artistId)
+        } else {
+            null
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        if (com.metrolist.music.catalog.Catalog.canWrite(artistId)) {
+            com.metrolist.music.catalog.Catalog.cachedFollowingArtist(artistId)
+        } else {
+            null
+        },
+    )
 
     private val _isLoading = MutableStateFlow(true)
     val isLoading = _isLoading.asStateFlow()
@@ -72,6 +91,15 @@ constructor(
 
     init {
         load()
+        viewModelScope.launch(Dispatchers.IO) {
+            com.metrolist.music.catalog.Catalog.state.collect {
+                if (com.metrolist.music.catalog.Catalog.canWrite(artistId) &&
+                    com.metrolist.music.catalog.Catalog.cachedFollowingArtist(artistId) == null
+                ) {
+                    com.metrolist.music.catalog.Catalog.isFollowingArtist(artistId)
+                }
+            }
+        }
     }
 
     fun retry() = load()
@@ -112,7 +140,7 @@ constructor(
             // Reflect the real Spotify follow state so the button doesn't say "Follow" for an artist
             // the user already follows.
             if (com.metrolist.music.catalog.Catalog.canWrite(artistId)) {
-                com.metrolist.music.catalog.Catalog.isFollowingArtist(artistId).onSuccess { _isFollowing.value = it }
+                com.metrolist.music.catalog.Catalog.isFollowingArtist(artistId)
             }
 
             _isLoading.value = false
@@ -132,12 +160,11 @@ constructor(
             .sortedByDescending { it.releaseDate ?: "" }
     }
 
-    /** Toggles follow on the linked Spotify account, updating state optimistically on success. */
+    /** Toggles follow on the linked account; [Catalog.artistFollowState] updates optimistically. */
     fun toggleFollow() {
-        val target = !(_isFollowing.value ?: false)
+        val target = !(isFollowing.value ?: false)
         viewModelScope.launch(Dispatchers.IO) {
             com.metrolist.music.catalog.Catalog.setFollowingArtist(artistId, target)
-                .onSuccess { _isFollowing.value = target }
                 .onFailure { Timber.w(it, "toggleFollow failed for $artistId") }
         }
     }

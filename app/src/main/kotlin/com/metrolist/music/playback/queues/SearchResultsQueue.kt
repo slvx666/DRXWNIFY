@@ -19,6 +19,8 @@ class SearchResultsQueue(
     mapper: SpotifyYouTubeMapper,
 ) : SpotifyPagedQueue(startIndex, mapper, null) {
 
+    internal val selectedId get() = tracks.getOrNull(startIndex)?.id
+
     override val logTag: String = "SearchResultsQueue"
 
     override val providedTracks: List<SpotifyTrack> = tracks

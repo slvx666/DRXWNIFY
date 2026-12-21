@@ -17,11 +17,12 @@ object ForYouSeen {
     private const val MAX_KEPT = 3000
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
-    @Volatile
-    private var prefs: SharedPreferences? = null
+    private var app: Context? = null
+    private val prefs: SharedPreferences?
+        get() = app?.getSharedPreferences("for_you_seen_${com.metrolist.music.catalog.Catalog.source?.name ?: "guest"}", Context.MODE_PRIVATE)
 
     fun init(context: Context) {
-        prefs = context.getSharedPreferences("for_you_seen", Context.MODE_PRIVATE)
+        app = context.applicationContext
     }
 
     /** Track ids handed out in the last [KEEP_DAYS] days. */

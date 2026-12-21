@@ -60,8 +60,10 @@ fun LibraryScreen(navController: NavController) {
     // Other linked accounts as tabs of their own, when the user switched them on (each account's
     // page in Integrations; off by default). The main account is the library itself.
     val wantedTabs by com.metrolist.music.catalog.MainAccount.tabs.collectAsState()
-    val accountTabs = com.metrolist.music.constants.MetadataSource.entries.filter { s ->
-        s in wantedTabs && s != catalogState.source && catalogState.isConnected(s)
+    val accountTabs = androidx.compose.runtime.remember(wantedTabs, catalogState) {
+        com.metrolist.music.constants.MetadataSource.entries.filter { s ->
+            s in wantedTabs && s != catalogState.source && catalogState.isConnected(s)
+        }
     }
     var openTab by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
     androidx.compose.runtime.LaunchedEffect(resetRequested) {
@@ -85,7 +87,9 @@ fun LibraryScreen(navController: NavController) {
     if (reviewsOpen) androidx.activity.compose.BackHandler { showReviews = false }
 
     // "Афиша": the concert poster as a section of its own (when switched on).
-    val concertsOn by com.metrolist.music.concerts.Concerts.enabledFlow(androidx.compose.ui.platform.LocalContext.current).collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val concertsFlow = androidx.compose.runtime.remember(context) { com.metrolist.music.concerts.Concerts.enabledFlow(context) }
+    val concertsOn by concertsFlow.collectAsState()
     var showConcerts by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(resetRequested) {
         if (resetRequested) showConcerts = false

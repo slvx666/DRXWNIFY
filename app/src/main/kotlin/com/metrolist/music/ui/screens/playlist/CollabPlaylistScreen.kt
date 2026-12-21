@@ -90,6 +90,7 @@ import com.metrolist.music.friends.FriendsHub
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.screens.friends.FriendAvatar
 import com.metrolist.music.ui.screens.friends.MusicPickerPanel
+import com.metrolist.music.utils.makeTimeString
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -197,8 +198,19 @@ fun CollabPlaylistScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     playlist?.let {
+                        val totalDurationMs = remember(it.tracks) { it.tracks.sumOf { track -> track.durationMs } }
                         Text(
-                            text = if (it.roundRobin) stringResource(R.string.collab_party_round_robin) else stringResource(R.string.friends_tracks_count, it.totalCount),
+                            text = if (it.roundRobin) {
+                                stringResource(R.string.collab_party_round_robin)
+                            } else {
+                                buildString {
+                                    append(stringResource(R.string.friends_tracks_count, it.totalCount))
+                                    if (totalDurationMs > 0) {
+                                        append(" • ")
+                                        append(makeTimeString(totalDurationMs))
+                                    }
+                                }
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

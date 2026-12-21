@@ -230,6 +230,22 @@ private fun typingNow(): Set<String> {
 /** Conversations, newest first, then the friends with none yet (a tap starts one). */
 @Composable
 fun ChatsContent(navController: NavController) {
+    // The chat is always set in the plain system face, whatever the theme's fonts are: readable first.
+    PlainChatType { ChatsList(navController) }
+}
+
+@Composable
+private fun PlainChatType(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = MaterialTheme.colorScheme,
+        shapes = MaterialTheme.shapes,
+        typography = com.metrolist.music.ui.theme.AppTypography,
+        content = content,
+    )
+}
+
+@Composable
+private fun ChatsList(navController: NavController) {
     val profile by FriendsHub.profile.collectAsState()
     // Null until the database answers: the list is drawn once, complete, instead of sliding into place.
     val loaded by ChatHub.previewList.collectAsState()
@@ -405,6 +421,12 @@ private sealed interface Line {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(navController: NavController, peer: String) {
+    PlainChatType { ChatScreenBody(navController, peer) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatScreenBody(navController: NavController, peer: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Drawn at once from the last look, while the database answers; null until it first has.
@@ -532,7 +554,7 @@ fun ChatScreen(navController: NavController, peer: String) {
             isSatanic -> com.metrolist.music.ui.theme.SatanicThemeConfig.getMutedText(isDark)
             else -> null
         }
-        val headerFont = if (isGothic) com.metrolist.music.ui.theme.GothicThemeConfig.SerifFont else androidx.compose.ui.text.font.FontFamily.Default
+        val headerFont = androidx.compose.ui.text.font.FontFamily.Default
 
         if (selecting) {
             val picked = messages.filter { it.id in selected }
@@ -1019,15 +1041,15 @@ private fun MessageItem(
                     if (first.replyTo != null) Quote(reply, peerName, m.mine) { if (selecting) onSelect() else onQuoteClick(first.replyTo) }
                     when {
                         tracks.size > 1 -> tracks.forEachIndexed { i, (id, t) ->
-                            TrackRow(t, id, textColor, onTap = pick, onHold = onHold, trailing = if (i == tracks.lastIndex) footer else null)
+                            TrackRow(t, id, textColor, onTap = pick, navController = navController, trailing = if (i == tracks.lastIndex) footer else null)
                         }
                         // A track alone: the time on the line of its length, as in Telegram.
                         music != null && music.kind == AppLinks.Kind.TRACK && m.text.isBlank() ->
-                            TrackRow(music, m.id, textColor, onTap = pick, onHold = onHold, trailing = footer)
+                            TrackRow(music, m.id, textColor, onTap = pick, navController = navController, trailing = footer)
                         else -> {
                             music?.let {
                                 if (it.kind == AppLinks.Kind.TRACK) {
-                                    TrackRow(it, m.id, textColor, onTap = pick, onHold = onHold, trailing = null)
+                                    TrackRow(it, m.id, textColor, onTap = pick, navController = navController, trailing = null)
                                 } else {
                                     CollectionCard(it, navController, textColor, onTap = pick, onHold = onHold)
                                 }
@@ -1177,7 +1199,7 @@ private fun MessageText(text: String, color: Color, modifier: Modifier = Modifie
             }
         }
     }
-    val msgFont = if (com.metrolist.music.ui.theme.LocalAppThemePreset.current == com.metrolist.music.ui.theme.AppThemePreset.GOTHIC) com.metrolist.music.ui.theme.GothicThemeConfig.SerifFont else androidx.compose.ui.text.font.FontFamily.Default
+    val msgFont = androidx.compose.ui.text.font.FontFamily.Default
     Text(annotated, inlineContent = inline, color = color, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = msgFont), modifier = modifier)
 }
 
@@ -1223,7 +1245,7 @@ private fun TrackRow(
     messageId: String,
     textColor: Color,
     onTap: (() -> Unit)?,
-    onHold: () -> Unit,
+    navController: NavController,
     trailing: (@Composable () -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
@@ -1231,6 +1253,22 @@ private fun TrackRow(
     val current by (player?.mediaMetadata ?: kotlinx.coroutines.flow.MutableStateFlow(null)).collectAsState()
     val isPlaying by (player?.isPlaying ?: kotlinx.coroutines.flow.MutableStateFlow(false)).collectAsState()
     val started by startedFromChat.collectAsState()
+    val menu = com.metrolist.music.ui.component.LocalMenuState.current
+    val onHold: () -> Unit = onTap ?: {
+        scope.launch {
+            val (metadata, track) = FriendPlayback.menuTarget(music.trackRef()) ?: return@launch
+            menu.show {
+                com.metrolist.music.ui.menu.PlayerMenu(
+                    mediaMetadata = metadata,
+                    navController = navController,
+                    isCurrentTrack = false,
+                    spotifyTrack = track,
+                    onDismiss = menu::dismiss,
+                )
+            }
+        }
+        Unit
+    }
     val chatTracks = LocalChatTracks.current
     val currentId = current?.id
     val isThis = currentId != null && (
@@ -1556,7 +1594,8 @@ private fun Composer(
         isSatanic -> com.metrolist.music.ui.theme.SatanicThemeConfig.getAccent(isDark)
         else -> MaterialTheme.colorScheme.primary
     }
-    val inputFont = if (isGothic) com.metrolist.music.ui.theme.GothicThemeConfig.SerifFont else androidx.compose.ui.text.font.FontFamily.Default
+    val stripBackdrop = inputElevated ?: MaterialTheme.colorScheme.surfaceContainerHigh
+    val inputFont = androidx.compose.ui.text.font.FontFamily.Default
 
     Box(modifier) {
         Surface(
@@ -1575,6 +1614,8 @@ private fun Composer(
                             icon = R.drawable.share,
                             title = stringResource(R.string.chat_forwarding),
                             text = fwdShown.joinToString(", ") { it.music?.label() ?: Stickers.plain(it.text).trim() },
+                            backdrop = stripBackdrop,
+                            border = inputBorder,
                             onClose = ChatHub::cancelForward,
                         )
                     }
@@ -1601,6 +1642,8 @@ private fun Composer(
                                 icon = s.icon,
                                 title = s.title,
                                 text = s.text,
+                                backdrop = stripBackdrop,
+                                border = inputBorder,
                                 onClose = { if (s.editing) field = TextFieldValue(); onCancel() },
                             )
                         }
@@ -1907,14 +1950,25 @@ private val stripExit = shrinkVertically(tween(CHAT_MOTION_MS, easing = androidx
 
 /** A line above the field: forwarding, replying to, editing — with a cross to drop it. */
 @Composable
-private fun Strip(icon: Int, title: String, text: String, onClose: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp)) {
+private fun Strip(icon: Int, title: String, text: String, backdrop: Color, border: Color?, onClose: () -> Unit) {
+    // On a pill like the field below it, so the strip doesn't float bare over the chat.
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
+    Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp)) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(backdrop, shape)
+            .then(if (border != null) Modifier.border(1.dp, border, shape) else Modifier)
+            .padding(start = 12.dp, end = 4.dp),
+    ) {
         Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Text(text, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         IconButton(onClick = onClose) { Icon(painterResource(R.drawable.close), null) }
+    }
     }
 }
 

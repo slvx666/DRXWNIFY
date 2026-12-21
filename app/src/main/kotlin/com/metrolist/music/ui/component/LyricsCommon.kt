@@ -28,6 +28,22 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.metrolist.music.lyrics.LyricsEntry
 
+// Empty timed lines can be omitted from the rendered list. Keep the nearest
+// preceding row in view through an instrumental gap, including after a seek.
+internal fun List<LyricsListItem>.anchorForLine(target: Int): Int {
+    var previous = 0
+    forEachIndexed { index, item ->
+        val line = when (item) {
+            is LyricsListItem.Line -> item.index
+            is LyricsListItem.Indicator -> item.afterLineIndex
+        }
+        if (line == target) return index
+        if (line > target) return previous
+        previous = index
+    }
+    return previous
+}
+
 sealed class LyricsListItem {
     data class Line(val index: Int, val entry: LyricsEntry) : LyricsListItem()
     data class Indicator(

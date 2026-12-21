@@ -114,6 +114,7 @@ class App :
 
         // Hearts with their times, for the month's "top by likes" (see LikeJournal).
         com.metrolist.music.catalog.LikeJournal.init(this)
+        com.metrolist.music.catalog.LikeOwners.init(this)
 
         // Start mirroring DataStore into an in-memory snapshot so subsequent synchronous
         // `dataStore.get(...)` calls (used in Composables and Service lifecycle) don't
@@ -145,7 +146,9 @@ class App :
                         !prefs[com.metrolist.music.constants.VkAccessTokenKey].isNullOrBlank()
                     com.metrolist.music.resolver.VkMusic.likesToAccount =
                         prefs[com.metrolist.music.constants.VkLikesToAccountKey] ?: true
-                    pickMode = prefs[com.metrolist.music.constants.SourcePickModeKey]
+                    pickMode = if (prefs[com.metrolist.music.constants.AudioQualityKey] == com.metrolist.music.constants.AudioQuality.LOW.name) {
+                        com.metrolist.music.constants.SourcePickMode.SPEED
+                    } else prefs[com.metrolist.music.constants.SourcePickModeKey]
                         ?.let { runCatching { com.metrolist.music.constants.SourcePickMode.valueOf(it) }.getOrNull() }
                         ?: com.metrolist.music.constants.SourcePickMode.AUTO
                     order = com.metrolist.music.resolver.AudioProviderId.parseOrder(

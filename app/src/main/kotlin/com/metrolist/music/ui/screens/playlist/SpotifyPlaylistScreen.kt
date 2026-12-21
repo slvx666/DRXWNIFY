@@ -399,8 +399,15 @@ fun SpotifyPlaylistScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                    val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs.toLong() } }
                     Text(
-                        text = pluralStringResource(R.plurals.n_song, tracks.size, tracks.size),
+                        text = buildString {
+                            append(pluralStringResource(R.plurals.n_song, tracks.size, tracks.size))
+                            if (totalDurationMs > 0) {
+                                append(" • ")
+                                append(makeTimeString(totalDurationMs))
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -750,6 +757,7 @@ fun SpotifyPlaylistScreen(
                                             selection.toggle(track.id)
                                             return@combinedClickable
                                         }
+                                        if (com.metrolist.music.playback.BlockedTracks.isBlocked(track.id)) return@combinedClickable
                                         val found = if (isSearching) displayItems.mapNotNull { it.track } else null
                                         playerConnection.playQueue(
                                             if (found != null) {

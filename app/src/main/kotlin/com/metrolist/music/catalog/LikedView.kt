@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.map
 
 /**
@@ -23,8 +24,8 @@ import kotlinx.coroutines.flow.map
  * one row per song (a single and its album version liked on Spotify are one song), and the likes kept
  * in the app alone that the main account has no version of ([LocalLikes]). One list, one number
  * (asked for on 2026-11-27). Left out: a local copy whose song the account has (it is under "Local"),
- * and another account's tracks (Spotify ones while Yandex Music is the main account), which wait in
- * the database for that account to be the main one again.
+ * and another account's likes ([LikeOwners]: Spotify's while VK is the main account, VK's while
+ * Spotify is), which wait in the database for that account to be the main one again.
  */
 object LikedView {
     private enum class Kind { MAIN, LOCAL, OTHER }
@@ -37,6 +38,11 @@ object LikedView {
         val twins = LocalLikes.twins.value
         fun kindOf(song: Song): Kind {
             val catalog = catalogOf[song.id]
+            // Another account's like waits for that account to be the main one again (each account
+            // keeps its own likes); the app's own likes show under any main account.
+            val owner = LikeOwners.ownerOf(song.id, catalog)
+            if (owner == LikeOwners.LOCAL) return Kind.LOCAL
+            if (owner != main.name) return Kind.OTHER
             return when {
                 catalog == null -> Kind.LOCAL
                 catalog.startsWith(SourceSearch.CATALOG_PREFIX) ->
@@ -65,6 +71,7 @@ object LikedView {
         // The account's own rows first, so a song is shown as the account's version.
         for (song in songs) {
             if (kinds[song.id] != Kind.MAIN) continue
+            if (main == MetadataSource.VK && VkExclusions.contains(catalogOf[song.id] ?: song.id)) continue
             if (show(song)) catalogOf[song.id]?.let { keptCatalog += it }
         }
         for (song in songs) {
@@ -86,14 +93,31 @@ object LikedView {
     }
 
     /** [visible] of every liked row, kept current with the rows, the twins and the main account. */
+    private val observers = mutableMapOf<Triple<MusicDatabase, SongSortType, Boolean>, Flow<List<Song>>>()
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    @Synchronized
     fun likedSongs(database: MusicDatabase, sortType: SongSortType, descending: Boolean): Flow<List<Song>> =
-        combine(
-            database.likedSongs(sortType, descending),
-            LocalLikes.twins,
-            Catalog.state.map { it.source }.distinctUntilChanged(),
-            com.metrolist.music.playback.SpotifyLikeCache.liked.map { it.isEmpty() }.distinctUntilChanged(),
-        ) { songs, _, _, _ -> visible(database, songs) }
-            .flowOn(Dispatchers.IO)
+        observers.getOrPut(Triple(database, sortType, descending)) {
+            combine(
+                database.likedSongs(sortType, descending),
+                LocalLikes.twins,
+                Catalog.state.map { it.source }.distinctUntilChanged(),
+                com.metrolist.music.playback.SpotifyLikeCache.liked.map { it.isEmpty() }.distinctUntilChanged(),
+                VkExclusions.version,
+            ) { songs, _, _, _, _ -> visible(database, songs) }
+                .flowOn(Dispatchers.IO)
+                .shareIn(scope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(60_000, 0), replay = 1)
+        }
+
+    // A disconnected VK account may leave local src:VK rows visible in the library.
+    // Keep them playable without using them as seeds for another main account.
+    fun recommendationLikes(database: MusicDatabase, sortType: SongSortType, descending: Boolean): Flow<List<Song>> =
+        likedSongs(database, sortType, descending).map { songs ->
+            val main = Catalog.source
+            if (main == null || main == MetadataSource.VK) songs
+            else songs.filterNot { SourceSearch.providerOf(it.id) == com.metrolist.music.resolver.AudioProviderId.VK }
+        }
 
     /** How many [likedSongs] there are. */
     fun count(database: MusicDatabase): Flow<Int> =

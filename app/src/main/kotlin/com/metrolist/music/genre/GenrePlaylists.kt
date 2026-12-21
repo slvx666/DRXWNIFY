@@ -7,12 +7,14 @@ package com.metrolist.music.genre
 
 import android.content.Context
 import com.metrolist.music.catalog.Catalog
+import com.metrolist.music.constants.MetadataSource
 import com.metrolist.music.portrait.Genres
 import com.metrolist.spotify.models.SpotifyTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -55,13 +57,23 @@ object GenrePlaylists {
     suspend fun tracks(genre: String, force: Boolean = false): Result<List<SpotifyTrack>> = withContext(Dispatchers.IO) {
         val tag = lastFmTag(genre)
         val now = System.currentTimeMillis()
-        if (!force) {
-            val saved = memory[tag] ?: runCatching {
-                fileOf(tag)?.takeIf { it.exists() }?.readText()?.let { json.decodeFromString(Saved.serializer(), it) }
-            }.getOrNull()?.also { memory[tag] = it }
-            if (saved != null && now - saved.at < TTL_MS && saved.tracks.isNotEmpty()) return@withContext Result.success(saved.tracks)
+        val saved = memory[tag] ?: runCatching {
+            fileOf(tag)?.takeIf { it.exists() }?.readText()?.let { json.decodeFromString(Saved.serializer(), it) }
+        }.getOrNull()?.also { memory[tag] = it }
+        if (!force && saved != null && now - saved.at < TTL_MS && saved.tracks.isNotEmpty()) {
+            return@withContext Result.success(saved.tracks)
         }
-        runCatching { build(tag, genre) }
+        runCatching {
+            val ranked = try {
+                build(tag, genre)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "GenrePlaylists: Last.fm list could not be built")
+                emptyList()
+            }
+            ranked.ifEmpty { saved?.tracks.orEmpty() }.ifEmpty { catalogPlaylist(genre) }
+        }
             .onSuccess { tracks ->
                 if (tracks.isNotEmpty()) {
                     val saved = Saved(now, tracks)
@@ -69,7 +81,10 @@ object GenrePlaylists {
                     runCatching { fileOf(tag)?.writeText(json.encodeToString(Saved.serializer(), saved)) }
                 }
             }
-            .onFailure { Timber.w(it, "GenrePlaylists: '$genre' failed") }
+            .onFailure {
+                if (it is CancellationException) throw it
+                Timber.w(it, "GenrePlaylists: '$genre' failed")
+            }
     }
 
     @Serializable
@@ -114,7 +129,8 @@ object GenrePlaylists {
     private data class Candidate(val artist: String, val title: String)
 
     private suspend fun build(tag: String, genre: String): List<SpotifyTrack> = coroutineScope {
-        if (!Catalog.ensureAuthenticated()) throw IllegalStateException("catalog unavailable")
+        val preferred = Catalog.source?.takeIf { it != MetadataSource.VK } ?: MetadataSource.SPOTIFY
+        val catalogs = listOf(preferred, MetadataSource.YOUTUBE).distinct().filter { Catalog.ensureSearchable(it) }
         val topTracks = async { lastFm("tag.gettoptracks", tag, 150, "tracks", "track") }
         val artistsOfGenre = topArtistsOf(genre)
         val family = Genres.family(genre).lowercase()
@@ -127,7 +143,7 @@ object GenrePlaylists {
             val title = o.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val artist = o.optJSONObject("artist")?.optString("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             Candidate(artist, title)
-        }.filter { belongs(it.artist) }
+        }.filter { artistsOfGenre.isEmpty() || belongs(it.artist) }
             .distinctBy { norm(it.artist) + "|" + norm(it.title.substringBefore(" (")) }
 
         // One per artist in Last.fm's order, then the second ones.
@@ -150,22 +166,43 @@ object GenrePlaylists {
         while (found.size < SIZE && index < order.size) {
             val batch = order.subList(index, minOf(order.size, index + (SIZE - found.size) + 3))
             index += batch.size
-            batch.map { c -> async { gate.withPermit { lookUp(c) } } }.awaitAll()
+            batch.map { c -> async { gate.withPermit { catalogs.firstNotNullOfOrNull { lookUp(c, it) } } } }.awaitAll()
                 .filterNotNull()
                 .forEach { t -> if (found.size < SIZE && found.none { it.id == t.id }) found += t }
         }
         found
     }
 
-    private suspend fun lookUp(c: Candidate): SpotifyTrack? = runCatching {
+    private suspend fun lookUp(c: Candidate, catalog: MetadataSource): SpotifyTrack? {
         val title = norm(c.title.substringBefore(" (").substringBefore(" - "))
-        Catalog.search("${c.artist} ${c.title}", types = listOf("track"), limit = 5).getOrNull()?.tracks?.items
+        return Catalog.searchIn(catalog, "${c.artist} ${c.title}", types = listOf("track"), limit = 5).getOrNull()?.tracks?.items
             ?.firstOrNull { t ->
                 val artistOk = t.artists.any { a -> norm(a.name).let { it == norm(c.artist) || (it.length >= 3 && (it in norm(c.artist) || norm(c.artist) in it)) } }
                 val candidate = norm(t.name.substringBefore(" (").substringBefore(" - "))
                 artistOk && t.id.isNotEmpty() && !t.isLocal && (candidate == title || candidate.startsWith(title) || title.startsWith(candidate))
             }
-    }.getOrNull()
+    }
+
+    private suspend fun catalogPlaylist(genre: String): List<SpotifyTrack> {
+        val tag = norm(genre)
+        if (tag.isEmpty()) return emptyList()
+        val preferred = Catalog.source?.takeIf { it != MetadataSource.VK }
+        for (catalog in listOfNotNull(preferred, MetadataSource.SPOTIFY, MetadataSource.YOUTUBE).distinct()) {
+            if (!Catalog.ensureSearchable(catalog)) continue
+            val playlists = Catalog.searchIn(catalog, "$genre essentials", listOf("playlist"), 10)
+                .getOrNull()?.playlists?.items.orEmpty()
+                .filter { tag in norm(it.name) }
+            for (playlist in playlists.take(3)) {
+                val tracks = Catalog.playlistTracks(playlist.id, 50, 0).getOrNull()?.items.orEmpty()
+                    .mapNotNull { it.track }.filter { it.id.isNotBlank() && !it.isLocal }.distinctBy { it.id }
+                if (tracks.isNotEmpty()) {
+                    val takeFirst = tracks.distinctBy { norm(it.artists.firstOrNull()?.name.orEmpty()) }
+                    return (takeFirst + (tracks - takeFirst.toSet())).take(SIZE)
+                }
+            }
+        }
+        return emptyList()
+    }
 
     private fun lastFm(method: String, tag: String, limit: Int, root: String, item: String): List<JSONObject> {
         val url = "https://ws.audioscrobbler.com/2.0/".toHttpUrl().newBuilder()

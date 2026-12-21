@@ -8,7 +8,9 @@ package com.metrolist.music.utils
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
@@ -19,9 +21,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.metrolist.music.extensions.toEnum
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.properties.ReadOnlyProperty
@@ -34,7 +34,7 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "se
  * Why: the legacy `get(key)` operator was implemented as `runBlocking(IO) { data.first() }`
  * and is called ~500 times across the app, many of them from Composable init paths and
  * Service lifecycle methods on the main thread. Each call subscribes to the flow, awaits
- * first emission, unsubscribes — a few ms per call, but cumulative (and the very first
+ * first emission, unsubscribes вЂ” a few ms per call, but cumulative (and the very first
  * call blocks on disk I/O for 200ms-2s).
  *
  * After [installSnapshotCollector] runs, every subsequent read is a Map lookup. Reads
@@ -44,12 +44,19 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "se
 @Volatile
 private var prefsSnapshot: Preferences? = null
 
+// Share the application collector. Each control observes just its key, so opening
+// a screen does not start a DataStore subscription for every visible preference.
+private val uiPreferences = mutableStateOf<Preferences?>(null)
+
 fun installPreferencesSnapshotCollector(
     scope: CoroutineScope,
     dataStore: DataStore<Preferences>,
 ) {
     scope.launch(Dispatchers.IO) {
-        dataStore.data.collect { prefsSnapshot = it }
+        dataStore.data.collect {
+            prefsSnapshot = it
+            uiPreferences.value = it
+        }
     }
 }
 
@@ -90,14 +97,11 @@ fun <T> rememberPreference(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    val state =
-        remember {
-            context.dataStore.data
-                .map { it[key] ?: defaultValue }
-                .distinctUntilChanged()
-        }.collectAsState(context.dataStore[key] ?: defaultValue)
-
-    return remember {
+    return remember(context, key, defaultValue) {
+        val state = derivedStateOf(structuralEqualityPolicy()) {
+            val prefs = uiPreferences.value
+            if (prefs == null) context.dataStore[key] ?: defaultValue else prefs[key] ?: defaultValue
+        }
         object : MutableState<T> {
             override var value: T
                 get() = state.value
@@ -121,31 +125,14 @@ inline fun <reified T : Enum<T>> rememberEnumPreference(
     key: Preferences.Key<String>,
     defaultValue: T,
 ): MutableState<T> {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-
-    val initialValue = context.dataStore[key].toEnum(defaultValue = defaultValue)
-    val state =
-        remember {
-            context.dataStore.data
-                .map { it[key].toEnum(defaultValue = defaultValue) }
-                .distinctUntilChanged()
-        }.collectAsState(initialValue)
-
-    return remember {
+    val stored = rememberPreference(key, defaultValue.name)
+    return remember(stored, defaultValue) {
         object : MutableState<T> {
             override var value: T
-                get() = state.value
-                set(value) {
-                    coroutineScope.launch {
-                        context.dataStore.edit {
-                            it[key] = value.name
-                        }
-                    }
-                }
+                get() = stored.value.toEnum(defaultValue)
+                set(value) { stored.value = value.name }
 
             override fun component1() = value
-
             override fun component2(): (T) -> Unit = { value = it }
         }
     }

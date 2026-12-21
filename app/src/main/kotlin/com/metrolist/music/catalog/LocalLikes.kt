@@ -33,14 +33,8 @@ import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
 /**
- * Likes kept in the app alone (a VK, SoundCloud or Soulseek track, a YouTube video with no catalog
- * track behind it) are looked up once in the main account's catalog. Found: the account's version is
- * liked there and stands for the song in Liked Songs, the local copy stays under "Local" (its twin
- * remembered here; it plays when it sounds better). Not found: remembered too, looked up again after
- * [RETRY_MS] or under another main account (asked for on 2026-11-27).
- *
- * Not onto VK as the main account: its search limit is shared with playback. Nothing is carried
- * between the accounts themselves: a Spotify like is not put on Yandex Music, nor the other way round.
+ * Stores previously discovered matches between local tracks and account tracks.
+ * Automatic transfers are disabled: changing accounts must not copy or remove likes.
  */
 object LocalLikes {
     private const val PREFS = "local_likes"
@@ -79,7 +73,6 @@ object LocalLikes {
         scope.launch {
             Catalog.awaitAccounts()
             load()
-            schedulePass(START_DELAY_MS)
         }
     }
 
@@ -89,10 +82,9 @@ object LocalLikes {
     /** The local songs whose twin is [catalogId]. */
     fun localCopiesOf(catalogId: String): List<String> = _twins.value.filterValues { it == catalogId }.keys.toList()
 
-    /** Another main account: its own twins, and a pass for it. */
+    /** Load the saved matches for the newly selected account. */
     fun mainChanged() {
         load()
-        schedulePass(10_000L)
     }
 
     /**
@@ -101,9 +93,10 @@ object LocalLikes {
      */
     fun onLiked(song: Song) {
         if (!isCandidate(song.id, hasCatalogMatch = false)) return
+        val main = mainForTransfer() ?: return
         scope.launch {
             passMutex.withLock {
-                val main = mainForTransfer() ?: return@withLock
+                if (mainForTransfer() != main || !isCandidate(song.id, hasCatalogMatch = false)) return@withLock
                 val known = record(main, song.id)
                 if (known?.first?.isNotEmpty() == true) {
                     Catalog.saveTrack(known.first).onSuccess { likedOnAccount(known.first, song) }
@@ -164,6 +157,12 @@ object LocalLikes {
      * catalog's track (a Spotify one while Yandex Music is the main account): those stay where they are.
      */
     private fun isCandidate(songId: String, hasCatalogMatch: Boolean): Boolean {
+        // Another account's like (VK's, read in while VK was the main account) is that account's:
+        // never put into the main one.
+        val catalogId = FallbackIds.catalogIdOf(songId)
+        if (catalogId?.let(Catalog::isVkId) == true) return false
+        val owner = LikeOwners.ownerOf(songId, catalogId)
+        if (owner != LikeOwners.LOCAL && owner != Catalog.source?.name) return false
         if (SourceSearch.isSourceTrack(songId)) return true
         return isPlainVideoId(songId) && !hasCatalogMatch &&
             com.metrolist.music.playback.LikeTarget.catalogIdFast(songId) == null
@@ -178,7 +177,7 @@ object LocalLikes {
         val liked = db.likedSongs(com.metrolist.music.constants.SongSortType.CREATE_DATE, true).first()
         val videos = liked.map { it.id }.filter(::isPlainVideoId)
         val matched = videos.chunked(400).flatMapTo(HashSet()) { chunk ->
-            runCatching { db.getSpotifyMatchesByYouTubeIds(chunk) }.getOrElse { emptyList() }.map { it.youtubeId }
+            db.getSpotifyMatchesByYouTubeIds(chunk).map { it.youtubeId }
         }
         val now = System.currentTimeMillis()
         val due = liked.filter { song ->
@@ -223,6 +222,9 @@ object LocalLikes {
                 Timber.i("LocalLikes: \"%s\" found as \"%s\", another take: kept local", song.song.title, track.name)
                 continue
             }
+            if (mainForTransfer() != main || Catalog.sourceOf(id) != main ||
+                !isCandidate(song.id, hasCatalogMatch = false)
+            ) return Outcome.NO_ANSWER
             Catalog.saveTrack(id).getOrElse {
                 Timber.w(it, "LocalLikes: \"%s\" not liked on %s", song.song.title, main)
                 return Outcome.NO_ANSWER

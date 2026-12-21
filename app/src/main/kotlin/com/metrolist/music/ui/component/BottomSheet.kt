@@ -19,7 +19,6 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -66,8 +65,7 @@ fun BottomSheet(
     expandOnCollapsedTap: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val density = LocalDensity.current
-    
+
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -122,7 +120,7 @@ fun BottomSheet(
 
         // main content
         if (!state.isCollapsed) {
-            BoxWithConstraints(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -172,7 +170,7 @@ class BottomSheetState(
 
     /** Expanded, or on its way there, as opposed to settling at its collapsed or dismissed height. */
     val isOpenedByUser: Boolean
-        get() = anchor() == expandedAnchor || (value > collapsedBound + 1.dp && anchor() != collapsedAnchor && anchor() != dismissedAnchor)
+        get() = anchor() == expandedAnchor
 
     val dismissedBound: Dp
         get() = animatable.lowerBound!!
@@ -224,11 +222,11 @@ class BottomSheetState(
     }
 
     fun collapseSoft() {
-        collapse(spring(stiffness = Spring.StiffnessMediumLow))
+        collapse(spring(stiffness = Spring.StiffnessMedium))
     }
 
     fun expandSoft() {
-        expand(spring(stiffness = Spring.StiffnessMediumLow))
+        expand(spring(stiffness = Spring.StiffnessMedium))
     }
 
     fun dismiss() {

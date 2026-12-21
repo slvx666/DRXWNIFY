@@ -39,12 +39,15 @@ import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.playback.SpotifyYouTubeMapper
 import com.metrolist.music.catalog.Catalog
 import com.metrolist.music.R
+import com.metrolist.spotify.SearchRelevance
+import com.metrolist.spotify.models.SpotifyTrack
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.net.URLDecoder
 import javax.inject.Inject
@@ -68,6 +71,7 @@ constructor(
     val filter = MutableStateFlow(lastFilter)
     var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
     val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
+    private var artistMatchedTracks = emptyList<SpotifyTrack>()
 
     /**
      * Whether this search is using Spotify as its source.
@@ -281,14 +285,22 @@ constructor(
         }
 
         val summaries = mutableListOf<SearchSummary>()
-        var topTracks = emptyList<com.metrolist.spotify.models.SpotifyTrack>()
-
-        result.tracks?.items?.filter { it.id.isNotEmpty() }
-            ?.takeIf { it.isNotEmpty() }?.let { tracks ->
-                topTracks = tracks.filter { !hideExplicit || !it.explicit }.ranked().oneRowPerRecording()
-                val items: List<YTItem> = topTracks.map { it.toSongItem() }
-                if (items.isNotEmpty()) summaries.add(SearchSummary(title = context.getString(R.string.songs), items = items))
+        val catalogTracks = result.tracks?.items.orEmpty().filter { it.id.isNotBlank() && (!hideExplicit || !it.explicit) }
+        if (catalogTracks.none { SearchRelevance.isExactTrackQuery(query, it) }) {
+            val artist = result.artists?.items.orEmpty()
+                .filter { it.id.isNotBlank() && SearchRelevance.titleWithArtist(query, it.name) != null }
+                .maxByOrNull { SearchRelevance.normalize(it.name).length }
+            if (artist != null) {
+                artistMatchedTracks = withTimeoutOrNull(3_000L) {
+                    Catalog.artistTopTracks(artist.id).getOrNull()?.tracks.orEmpty()
+                        .filter { it.id.isNotBlank() && (!hideExplicit || !it.explicit) && SearchRelevance.isExactTrackQuery(query, it) }
+                }.orEmpty()
             }
+        }
+        val topTracks = (artistMatchedTracks + catalogTracks).ranked().oneRowPerRecording()
+        if (topTracks.isNotEmpty()) {
+            summaries.add(SearchSummary(title = context.getString(R.string.songs), items = topTracks.map { it.toSongItem() }))
+        }
         result.albums?.items?.filter { it.id.isNotEmpty() }
             ?.takeIf { it.isNotEmpty() }?.let { albums ->
                 // "Albums" should mean albums — Spotify lumps singles/EPs/compilations under the same
@@ -346,11 +358,11 @@ constructor(
             offset = offset,
         ).onSuccess { result ->
             val items: List<YTItem> = when (filterType) {
-                "track" -> result.tracks?.items
-                    ?.filter { !hideExplicit || !it.explicit }
-                    ?.ranked()
-                    ?.oneRowPerRecording()
-                    ?.map { it.toSongItem() } ?: emptyList()
+                "track" -> (artistMatchedTracks + result.tracks?.items.orEmpty())
+                    .filter { !hideExplicit || !it.explicit }
+                    .ranked()
+                    .oneRowPerRecording()
+                    .map { it.toSongItem() }
                 "album" -> result.albums?.items?.rankedAlbums()?.map { it.toAlbumItem() } ?: emptyList()
                 "artist" -> result.artists?.items?.rankedArtists()?.map { it.toArtistItem() } ?: emptyList()
                 "playlist" -> result.playlists?.items?.rankedPlaylists()?.map { it.toPlaylistItem() } ?: emptyList()

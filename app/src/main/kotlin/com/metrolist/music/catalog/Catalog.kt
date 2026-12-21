@@ -104,16 +104,49 @@ object Catalog {
         scope.launch(Dispatchers.IO) {
             dataStore.data
                 .map { prefs ->
+                    VkExclusions.selectAccount(
+                        prefs[com.metrolist.music.constants.VkUserIdKey],
+                        !prefs[VkAccessTokenKey].isNullOrBlank(),
+                        prefs[VkAccessTokenKey],
+                    )
                     val yandexToken = prefs[YandexAccessTokenKey].orEmpty()
                     YandexMusic.accessToken = yandexToken.ifBlank { null }
                     YandexMusic.uid = prefs[YandexUidKey]?.ifBlank { null }
+                    val spotifyConnected = (prefs[EnableSpotifyKey] ?: false) &&
+                        prefs[SpotifyAccessTokenKey].orEmpty().isNotEmpty()
+                    val yandexConnected = yandexToken.isNotEmpty()
+                    // The user's own VK account only: the shared test account has no library.
+                    val vkConnected = prefs[VkAccessTokenKey].orEmpty().isNotEmpty()
+                    val youtubeConnected = YtmCatalog.isSignedIn(prefs[com.metrolist.music.constants.InnerTubeCookieKey])
+                    syncFollowAccounts(
+                        mapOf(
+                            MetadataSource.SPOTIFY to if (spotifyConnected) {
+                                prefs[com.metrolist.music.constants.SpotifyUserIdKey].orEmpty().ifBlank { "connected" }
+                            } else {
+                                null
+                            },
+                            MetadataSource.YANDEX to if (yandexConnected) {
+                                prefs[YandexUidKey].orEmpty().ifBlank { "connected" }
+                            } else {
+                                null
+                            },
+                            MetadataSource.VK to if (vkConnected) {
+                                prefs[com.metrolist.music.constants.VkUserIdKey].orEmpty().ifBlank { "connected" }
+                            } else {
+                                null
+                            },
+                            MetadataSource.YOUTUBE to if (youtubeConnected) {
+                                prefs[com.metrolist.music.constants.InnerTubeCookieKey].orEmpty().hashCode().toString()
+                            } else {
+                                null
+                            },
+                        )
+                    )
                     State(
-                        spotifyConnected = (prefs[EnableSpotifyKey] ?: false) &&
-                            prefs[SpotifyAccessTokenKey].orEmpty().isNotEmpty(),
-                        yandexConnected = yandexToken.isNotEmpty(),
-                        // The user's own VK account only: the shared test account has no library.
-                        vkConnected = prefs[VkAccessTokenKey].orEmpty().isNotEmpty(),
-                        youtubeConnected = YtmCatalog.isSignedIn(prefs[com.metrolist.music.constants.InnerTubeCookieKey]),
+                        spotifyConnected = spotifyConnected,
+                        yandexConnected = yandexConnected,
+                        vkConnected = vkConnected,
+                        youtubeConnected = youtubeConnected,
                         preferred = prefs[PrimaryMetadataSourceKey]
                             ?.let { v -> MetadataSource.entries.firstOrNull { it.name == v } }
                             ?: MetadataSource.SPOTIFY,
@@ -128,6 +161,7 @@ object Catalog {
                     stateLoaded.value = true
                     // Another main account (not the first read at start): its hearts, its local twins.
                     if (switched) {
+                        com.metrolist.music.home.HomeFeed.markStale()
                         com.metrolist.music.playback.SpotifyLikeCache.reset()
                         LocalLikes.mainChanged()
                     }
@@ -309,7 +343,10 @@ object Catalog {
                 // complete but rate-limited. Union both so EPs and older albums are never missing.
                 kotlinx.coroutines.coroutineScope {
                     val overview = async {
-                        Spotify.artistDiscography(id).getOrNull()?.let { it.albums + it.singles + it.compilations }.orEmpty()
+                        Spotify.artistDiscography(id).getOrNull()?.let { disc ->
+                            disc.upcoming.map { it.copy(albumType = "prerelease") } +
+                                disc.albums + disc.singles + disc.compilations + listOfNotNull(disc.latest)
+                        }.orEmpty()
                     }
                     val rest = async {
                         val all = mutableListOf<SpotifyAlbum>()
@@ -545,9 +582,55 @@ object Catalog {
     @Volatile
     private var spotifyFollowedArtists: Pair<Long, MutableSet<String>>? = null
     private val followedArtistsMutex = Mutex()
+    private val followLock = Any()
+    private var followVersionSeq = 0L
+    private val followVersions = HashMap<String, Long>()
+    private val followAccountVersions = HashMap<MetadataSource, Long>()
+    private var followAccountIdentities: Map<MetadataSource, String?> = emptyMap()
+
+    /**
+     * Reactive per-artist follow state shared by artist screens and the mini player so toggling
+     * follow in one place updates the other immediately without waiting for a reload.
+     */
+    private val _artistFollowState = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val artistFollowState: StateFlow<Map<String, Boolean>> = _artistFollowState.asStateFlow()
+
+    private fun syncFollowAccounts(identities: Map<MetadataSource, String?>) {
+        synchronized(followLock) {
+            val previous = followAccountIdentities
+            followAccountIdentities = identities
+            if (previous.isEmpty()) return
+            for (src in MetadataSource.entries) {
+                if (previous[src] != identities[src]) {
+                    resetFollowStateLocked(src)
+                }
+            }
+        }
+    }
+
+    private fun resetFollowStateLocked(source: MetadataSource) {
+        followAccountVersions[source] = ++followVersionSeq
+        if (source == MetadataSource.SPOTIFY) {
+            spotifyFollowedArtists = null
+        }
+        _artistFollowState.value = _artistFollowState.value.filterKeys { sourceOf(it) != source }
+        followVersions.keys.removeAll { sourceOf(it) == source }
+    }
+
+    /** Returns the cached follow state for [id] without hitting the network, or null if unknown. */
+    fun cachedFollowingArtist(id: String): Boolean? = synchronized(followLock) {
+        _artistFollowState.value[id]?.let { return@synchronized it }
+        if (!isYandexId(id) && !isVkId(id) && !isYtmId(id)) {
+            spotifyFollowedArtists?.second?.let { return@synchronized id in it }
+        }
+        null
+    }
 
     /** Artists in the Spotify library ("Your Library" -> Artists = the artists the user follows). */
     private suspend fun spotifyFollowedArtistIds(): MutableSet<String> = followedArtistsMutex.withLock {
+        val (startAccountVersion, startFetchVersion) = synchronized(followLock) {
+            (followAccountVersions[MetadataSource.SPOTIFY] ?: 0L) to ++followVersionSeq
+        }
         spotifyFollowedArtists?.takeIf { System.currentTimeMillis() - it.first < SAVED_ALBUMS_TTL_MS }?.let { return it.second }
         SpotifyTokenManager.ensureAuthenticated()
         val ids = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -558,33 +641,86 @@ object Catalog {
             offset += 50
             if (page.items.isEmpty() || offset >= page.total) break
         }
-        spotifyFollowedArtists = System.currentTimeMillis() to ids
+        synchronized(followLock) {
+            if ((followAccountVersions[MetadataSource.SPOTIFY] ?: 0L) == startAccountVersion) {
+                for ((artistId, version) in followVersions) {
+                    if (version > startFetchVersion && sourceOf(artistId) == MetadataSource.SPOTIFY) {
+                        val current = _artistFollowState.value[artistId]
+                        if (current == true) ids.add(artistId)
+                        else if (current == false) ids.remove(artistId)
+                    }
+                }
+                spotifyFollowedArtists = System.currentTimeMillis() to ids
+            }
+        }
         ids
     }
 
-    suspend fun isFollowingArtist(id: String): Result<Boolean> =
-        if (isYandexId(id)) {
-            YandexMusic.isArtistLiked(id)
-        } else if (isVkId(id)) {
+    suspend fun isFollowingArtist(id: String): Result<Boolean> {
+        if (isVkId(id)) {
             // VK keeps no follows: an artist is followed in the app only.
-            Result.success(false)
+            return Result.success(false)
+        }
+        val source = sourceOf(id)
+        val (startAccountVersion, startIdVersion) = synchronized(followLock) {
+            (followAccountVersions[source] ?: 0L) to (followVersions[id] ?: 0L)
+        }
+        val result = if (isYandexId(id)) {
+            YandexMusic.isArtistLiked(id)
         } else if (isYtmId(id)) {
             YtmCatalog.isFollowingArtist(id)
         } else {
             runCatching { id in spotifyFollowedArtistIds() }
                 .recoverCatching { Spotify.isFollowingArtist(id).getOrThrow() }
         }
+        return result.fold(
+            onSuccess = { followed ->
+                synchronized(followLock) {
+                    if ((followAccountVersions[source] ?: 0L) != startAccountVersion) {
+                        return@fold Result.failure(IllegalStateException("Account changed while checking follow state"))
+                    }
+                    if ((followVersions[id] ?: 0L) != startIdVersion) {
+                        val current = _artistFollowState.value[id]
+                        return@fold if (current != null) {
+                            Result.success(current)
+                        } else {
+                            Result.failure(IllegalStateException("Follow state updated while checking"))
+                        }
+                    }
+                    _artistFollowState.value = _artistFollowState.value + (id to followed)
+                    Result.success(followed)
+                }
+            },
+            onFailure = { Result.failure(it) },
+        )
+    }
 
     /**
      * Follow / unfollow. On Spotify this goes through the library API the web player itself uses
      * (the REST /me/following endpoint rejects the web-player token, so following in the app never
      * reached the account); REST stays as a fallback.
      */
-    suspend fun setFollowingArtist(id: String, follow: Boolean): Result<Unit> =
-        if (isYandexId(id)) {
+    suspend fun setFollowingArtist(id: String, follow: Boolean): Result<Unit> {
+        if (isVkId(id)) {
+            return Result.failure(UnsupportedOperationException("VK has no artist follows"))
+        }
+        val source = sourceOf(id)
+        val accountVersion: Long
+        val myVersion: Long
+        val previous: Boolean?
+        synchronized(followLock) {
+            accountVersion = followAccountVersions[source] ?: 0L
+            previous = _artistFollowState.value[id] ?: if (source == MetadataSource.SPOTIFY) {
+                spotifyFollowedArtists?.second?.let { id in it }
+            } else {
+                null
+            }
+            myVersion = ++followVersionSeq
+            followVersions[id] = myVersion
+            _artistFollowState.value = _artistFollowState.value + (id to follow)
+        }
+        val result = if (isYandexId(id)) {
             YandexMusic.setArtistLiked(id, follow)
-        } else if (isVkId(id)) {
-            Result.failure(UnsupportedOperationException("VK has no artist follows"))
         } else if (isYtmId(id)) {
             YtmCatalog.setFollowingArtist(id, follow)
         } else {
@@ -595,9 +731,32 @@ object Catalog {
                     Spotify.setFollowingArtist(id, follow).getOrElse { throw gqlError }
                 }
                 .onSuccess {
-                    spotifyFollowedArtists?.second?.let { set -> if (follow) set.add(id) else set.remove(id) }
+                    synchronized(followLock) {
+                        if ((followAccountVersions[source] ?: 0L) == accountVersion &&
+                            followVersions[id] == myVersion
+                        ) {
+                            spotifyFollowedArtists?.second?.let { set ->
+                                if (follow) set.add(id) else set.remove(id)
+                            }
+                        }
+                    }
                 }
+        }
+        return result.onFailure {
+            synchronized(followLock) {
+                if ((followAccountVersions[source] ?: 0L) == accountVersion &&
+                    followVersions[id] == myVersion
+                ) {
+                    followVersions[id] = ++followVersionSeq
+                    _artistFollowState.value = if (previous != null) {
+                        _artistFollowState.value + (id to previous)
+                    } else {
+                        _artistFollowState.value - id
+                    }
+                }
+            }
         }.also { invalidateCaches() }
+    }
 
     /** Yandex and VK playlists are read-only in Drxwnify (no reorder/rename/remove through these APIs). */
     fun isEditablePlaylist(id: String): Boolean = !isYandexId(id) && !isVkId(id) && !isYtmId(id) && id != SPOTIFY_LIKED_ID

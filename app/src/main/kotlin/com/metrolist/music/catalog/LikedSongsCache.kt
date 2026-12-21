@@ -32,7 +32,19 @@ object LikedSongsCache {
 
     class Cached(val tracks: List<SpotifyTrack>, val total: Int, val ageMs: Long)
 
-    private class Entry(val account: String, val at: Long, val snapshot: Snapshot)
+    internal data class Request(val account: String, val scope: String = "", val revision: Long = 0) {
+        val key = if (account == "VK") "VK_$scope" else account
+
+        fun current() = account != "VK" ||
+            (scope.isNotEmpty() && scope == VkExclusions.accountScope() && revision == VkExclusions.revision)
+    }
+
+    internal fun request(account: String): Request =
+        if (account == "VK") synchronized(VkExclusions) {
+            Request(account, VkExclusions.accountScope(), VkExclusions.revision)
+        } else Request(account)
+
+    private class Entry(val key: String, val at: Long, val snapshot: Snapshot)
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
@@ -48,51 +60,101 @@ object LikedSongsCache {
 
     private fun fileOf(account: String) = dir?.let { File(it, "liked_${account.replace(Regex("[^A-Za-z0-9_-]"), "_")}.json") }
 
+    fun get(account: String): Cached? = get(request(account))
+
     @Synchronized
-    fun get(account: String): Cached? {
-        val entry = memory?.takeIf { it.account == account } ?: runCatching {
-            val file = fileOf(account)?.takeIf { it.exists() } ?: return null
-            Entry(account, file.lastModified(), file.inputStream().buffered().use { json.decodeFromStream(Snapshot.serializer(), it) })
+    internal fun get(request: Request): Cached? {
+        if (!request.current()) return null
+        val entry = memory?.takeIf { it.key == request.key } ?: runCatching {
+            val file = fileOf(request.key)?.takeIf { it.exists() } ?: return null
+            Entry(request.key, file.lastModified(), file.inputStream().buffered().use { json.decodeFromStream(Snapshot.serializer(), it) })
                 .also { memory = it }
         }.getOrNull() ?: return null
-        return Cached(entry.snapshot.tracks, entry.snapshot.total, System.currentTimeMillis() - entry.at)
+        return visible(entry).takeIf { request.current() }
     }
+
+    private fun visible(entry: Entry): Cached {
+        val s = entry.snapshot
+        val tracks = if (entry.key.startsWith("VK_") && VkExclusions.entries.value.isNotEmpty())
+            s.tracks.filterNot { VkExclusions.contains(it.id) } else s.tracks
+        return Cached(tracks, (s.total - (s.tracks.size - tracks.size)).coerceAtLeast(tracks.size),
+            System.currentTimeMillis() - entry.at)
+    }
+
+    /** Local likes and copies from another provider are not evidence of account taste. */
+    fun recommendationTracks(source: com.metrolist.music.constants.MetadataSource): List<SpotifyTrack> =
+        get(source.name)?.tracks.orEmpty().filter {
+            !it.isLocal && it.id.isNotBlank() && Catalog.sourceOf(it.id) == source
+        }
 
     /** The list in memory, without touching the disk: safe on the main thread. */
-    fun peek(account: String): Cached? {
-        val entry = memory?.takeIf { it.account == account } ?: return null
-        return Cached(entry.snapshot.tracks, entry.snapshot.total, System.currentTimeMillis() - entry.at)
+    fun peek(account: String): Cached? = peek(request(account))
+
+    internal fun peek(request: Request): Cached? {
+        if (!request.current()) return null
+        val entry = memory?.takeIf { it.key == request.key } ?: return null
+        return visible(entry).takeIf { request.current() }
     }
 
+    fun put(account: String, tracks: List<SpotifyTrack>, total: Int, added: Map<String, Long>? = null) = put(request(account), tracks, total, added)
+
     @Synchronized
-    fun put(account: String, tracks: List<SpotifyTrack>, total: Int, added: Map<String, Long>? = null) {
+    internal fun put(request: Request, tracks: List<SpotifyTrack>, total: Int, added: Map<String, Long>? = null) {
+        if (!request.current()) return
         // Dates not given this time (a partial update) are kept from the list before.
-        val known = added ?: memory?.takeIf { it.account == account }?.snapshot?.added.orEmpty()
+        val known = added ?: memory?.takeIf { it.key == request.key }?.snapshot?.added.orEmpty()
         val snapshot = Snapshot(total, tracks, known)
-        memory = Entry(account, System.currentTimeMillis(), snapshot)
+        save(request.key, snapshot, request)
+    }
+
+    private fun save(key: String, snapshot: Snapshot, request: Request? = null) {
+        val entry = Entry(key, System.currentTimeMillis(), snapshot)
+        if (key.startsWith("VK_")) {
+            // Serialize publication with account / exclusion changes, never disk I/O.
+            synchronized(VkExclusions) {
+                if (key != "VK_${VkExclusions.accountScope()}" || request?.current() == false) return
+                memory = entry
+            }
+        } else {
+            memory = entry
+        }
         // Streamed: the whole list as one string was a spike of megabytes on every save.
-        runCatching { fileOf(account)?.outputStream()?.buffered()?.use { json.encodeToStream(Snapshot.serializer(), snapshot, it) } }
+        runCatching { fileOf(key)?.outputStream()?.buffered()?.use { json.encodeToStream(Snapshot.serializer(), snapshot, it) } }
     }
 
     /** When each kept track was liked, as far as known. */
+    fun addedAt(account: String): Map<String, Long> = addedAt(request(account))
+
     @Synchronized
-    fun addedAt(account: String): Map<String, Long> {
-        get(account)
-        return memory?.takeIf { it.account == account }?.snapshot?.added.orEmpty()
+    internal fun addedAt(request: Request): Map<String, Long> {
+        if (!request.current()) return emptyMap()
+        get(request) ?: return emptyMap()
+        return memory?.takeIf { it.key == request.key }?.snapshot?.added.orEmpty()
     }
 
     /** The account said nothing changed: the list counts as fresh again. */
+    fun touch(account: String) = touch(request(account))
+
     @Synchronized
-    fun touch(account: String) {
-        val entry = memory?.takeIf { it.account == account } ?: return
-        memory = Entry(account, System.currentTimeMillis(), entry.snapshot)
-        runCatching { fileOf(account)?.setLastModified(System.currentTimeMillis()) }
+    internal fun touch(request: Request) {
+        if (!request.current()) return
+        val entry = memory?.takeIf { it.key == request.key } ?: return
+        memory = Entry(request.key, System.currentTimeMillis(), entry.snapshot)
+        runCatching { fileOf(request.key)?.setLastModified(System.currentTimeMillis()) }
+    }
+
+    fun markVkStale() = markVkStale(request("VK"))
+
+    @Synchronized
+    internal fun markVkStale(request: Request) {
+        memory?.takeIf { it.key == request.key }?.let { memory = Entry(it.key, 0L, it.snapshot) }
+        runCatching { fileOf(request.key)?.setLastModified(1000L) }
     }
 
     /** A track was liked somewhere in the app: the next opening asks the account (one request). */
     @Synchronized
     fun markStale() {
-        memory = memory?.let { Entry(it.account, 0L, it.snapshot) }
+        memory = memory?.let { Entry(it.key, 0L, it.snapshot) }
         dir?.listFiles { f -> f.name.startsWith("liked_") }?.forEach { it.setLastModified(1000L) }
     }
 
@@ -101,8 +163,10 @@ object LikedSongsCache {
     fun remove(trackId: String) {
         // Not read this run: the copy on disk is checked with the account on the next opening.
         val entry = memory ?: return markStale()
+        if (entry.key.startsWith("VK_") && entry.key != "VK_${VkExclusions.accountScope()}") return
         val left = entry.snapshot.tracks.filterNot { it.id == trackId }
         if (left.size == entry.snapshot.tracks.size) return
-        put(entry.account, left, (entry.snapshot.total - 1).coerceAtLeast(left.size))
+        val snapshot = entry.snapshot.copy(tracks = left, total = (entry.snapshot.total - 1).coerceAtLeast(left.size))
+        save(entry.key, snapshot)
     }
 }

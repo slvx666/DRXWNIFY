@@ -472,9 +472,12 @@ fun QueueMenu(
 
         // Navigation section (Artist, Album)
         item {
+            val vkFullId = com.metrolist.music.resolver.FallbackIds.catalogIdOf(mediaMetadata.id)
+                ?.let(com.metrolist.music.catalog.VkCatalog::fullIdOf)
+            val artistNames = mediaMetadata.artists.joinToString { it.name }
             Material3MenuGroup(
                 items = buildList {
-                    if (artists.isNotEmpty()) {
+                    if (artists.isNotEmpty() || vkFullId != null) {
                         add(
                             Material3MenuItemData(
                                 title = { Text(text = stringResource(R.string.view_artist)) },
@@ -493,8 +496,14 @@ fun QueueMenu(
                                     )
                                 },
                                 onClick = {
-                                    if (mediaMetadata.artists.size == 1) {
-                                        navController.navigate("artist/${mediaMetadata.artists[0].id}")
+                                    if (vkFullId != null) {
+                                        navController.navigate(com.metrolist.music.ui.screens.vk.vkGoRoute(true, vkFullId, mediaMetadata.title, artistNames))
+                                        playerBottomSheetState.collapseSoft()
+                                        onDismiss()
+                                    } else if (artists.size == 1) {
+                                        val id = artists.single().id.orEmpty()
+                                        val route = if (id.startsWith("spotify:")) "spotify_artist/${id.removePrefix("spotify:")}" else "artist/$id"
+                                        navController.navigate(route)
                                         playerBottomSheetState.collapseSoft()
                                         onDismiss()
                                     } else {
@@ -504,13 +513,13 @@ fun QueueMenu(
                             )
                         )
                     }
-                    if (mediaMetadata.album != null) {
+                    if (mediaMetadata.album != null || vkFullId != null) {
                         add(
                             Material3MenuItemData(
                                 title = { Text(text = stringResource(R.string.view_album)) },
                                 description = {
                                     Text(
-                                        text = mediaMetadata.album.title,
+                                        text = mediaMetadata.album?.title.orEmpty(),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -523,7 +532,13 @@ fun QueueMenu(
                                     )
                                 },
                                 onClick = {
-                                    navController.navigate("album/${mediaMetadata.album.id}")
+                                    val id = mediaMetadata.album?.id.orEmpty()
+                                    val route = when {
+                                        vkFullId != null -> com.metrolist.music.ui.screens.vk.vkGoRoute(false, vkFullId, mediaMetadata.title, artistNames)
+                                        id.startsWith("spotify:") -> "spotify_album/${id.removePrefix("spotify:")}"
+                                        else -> "album/$id"
+                                    }
+                                    navController.navigate(route)
                                     playerBottomSheetState.collapseSoft()
                                     onDismiss()
                                 }

@@ -166,17 +166,24 @@ class VkAudioProvider(
         /** Unix seconds; in the user's own list, when the track was added to it (0 = unknown). */
         val date: Long = 0L,
     ) {
-        fun toTrack() = VkTrack(fullId, title, artists.ifEmpty { listOf(VkArtistRef(null, artist)) }, durationSec, thumb ?: album?.cover, album, date)
+        fun toTrack() = VkTrack(
+            fullId, title,
+            artists.ifEmpty { artist.takeIf(String::isNotBlank)?.let { listOf(VkArtistRef(null, it)) }.orEmpty() },
+            durationSec, thumb ?: album?.cover, album, date,
+        )
     }
+
+    private fun JSONObject.optionalText(key: String): String? =
+        optString(key).trim().takeUnless { it.isEmpty() || it.equals("null", ignoreCase = true) }
 
     private fun parse(o: JSONObject): VkAudio? {
         val id = o.optLong("id", 0L).takeIf { it != 0L } ?: return null
         val owner = o.optLong("owner_id", 0L).takeIf { it != 0L } ?: return null
-        val accessKey = o.optString("access_key").takeIf { it.isNotBlank() }
-        val subtitle = o.optString("subtitle").takeIf { it.isNotBlank() }
-        val title = o.optString("title").let { t -> if (subtitle != null && !t.contains(subtitle, true)) "$t ($subtitle)" else t }
+        val accessKey = o.optionalText("access_key")
+        val subtitle = o.optionalText("subtitle")
+        val rawTitle = o.optString("title").trim()
         val mainArtists = o.optJSONArray("main_artists")?.let { arr ->
-            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optionalText("name") }
         }.orEmpty()
         // Official releases name their artists (with VK's artist ids) and their album; an upload
         // by a user has neither, only the "artist" text.
@@ -184,11 +191,21 @@ class VkAudioProvider(
             o.optJSONArray(key)?.let { arr ->
                 (0 until arr.length()).mapNotNull { i ->
                     val a = arr.optJSONObject(i) ?: return@mapNotNull null
-                    val name = a.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    VkArtistRef(a.optString("id").takeIf { it.isNotBlank() && it != "0" }, name)
+                    val name = a.optionalText("name") ?: return@mapNotNull null
+                    VkArtistRef(a.optionalText("id")?.takeUnless { it == "0" }, name)
                 }
             }.orEmpty()
         }.distinctBy { it.name.lowercase() }
+        val rawArtist = o.optString("artist").trim().takeUnless {
+            it.isBlank() || it.equals("null", true) || it.equals("unknown artist", true) ||
+                it.equals("неизвестный исполнитель", true)
+        }.orEmpty()
+        val fromTitle = if (artistRefs.isEmpty() && rawArtist.isEmpty()) {
+            rawTitle.split(Regex("""\s+[–—-]\s+""")).takeIf { it.size == 2 && it.none(String::isBlank) }
+        } else null
+        val title = (fromTitle?.get(1) ?: rawTitle).let { t ->
+            if (subtitle != null && !t.contains(subtitle, true)) "$t ($subtitle)" else t
+        }
         val albumObj = o.optJSONObject("album")
         val albumRef = albumObj?.let { a ->
             val albumOwner = a.optLong("owner_id", 0L)
@@ -198,7 +215,7 @@ class VkAudioProvider(
             VkAlbumRef(
                 ownerId = albumOwner,
                 id = albumId,
-                accessKey = a.optString("access_key").takeIf { it.isNotBlank() },
+                accessKey = a.optionalText("access_key"),
                 title = a.optString("title"),
                 cover = thumb?.let { t -> t.optString("photo_600").ifBlank { t.optString("photo_300") } }?.takeIf { it.isNotBlank() },
             )
@@ -206,9 +223,9 @@ class VkAudioProvider(
         return VkAudio(
             fullId = listOfNotNull("${owner}_$id", accessKey).joinToString("_"),
             title = title,
-            artist = mainArtists.joinToString(", ").ifBlank { o.optString("artist") },
+            artist = mainArtists.joinToString(", ").ifBlank { rawArtist.ifBlank { fromTitle?.first().orEmpty() } },
             durationSec = o.optInt("duration", 0),
-            url = o.optString("url").takeIf { it.isNotBlank() }?.let(::toMp3Url),
+            url = o.optionalText("url")?.let(::toMp3Url),
             thumb = albumObj?.optJSONObject("thumb")?.optString("photo_300")?.takeIf { it.isNotBlank() },
             artists = artistRefs,
             album = albumRef,
@@ -564,23 +581,25 @@ class VkAudioProvider(
     }
 
     /** The user's own tracks ("My music") with their albums and artists, newest first. */
-    suspend fun myTrackList(max: Int = MAX_MY_TRACKS): List<VkTrack> {
-        if (!hasToken()) return emptyList()
-        val owner = ownerId() ?: return emptyList()
+    suspend fun myTrackList(max: Int = MAX_MY_TRACKS): Pair<Int, List<VkTrack>> {
+        check(hasToken()) { "VK account unavailable" }
+        val owner = checkNotNull(ownerId()) { "VK account owner unavailable" }
         val all = mutableListOf<VkAudio>()
         var offset = 0
+        var reportedTotal = 0
         while (all.size < max) {
             val (page, total) = background {
                 val root = call("audio.get", mapOf("owner_id" to owner, "count" to TRACKS_PAGE.toString(), "offset" to offset.toString()))
                     ?: throw IllegalStateException("VK API HTTP error")
                 items(root) to (root.optJSONObject("response")?.optInt("count", 0) ?: 0)
             }
+            reportedTotal = maxOf(reportedTotal, total)
             all += page
             offset += TRACKS_PAGE
             if (page.isEmpty() || offset >= total) break
         }
         rememberUrls(all)
-        return all.distinctBy { it.fullId }.map { it.toTrack() }
+        return reportedTotal to all.distinctBy { it.fullId }.map { it.toTrack() }
     }
 
     /** Every track of an album or playlist, with their albums and artists. */
@@ -708,19 +727,12 @@ class VkAudioProvider(
     /** The signed-in user's VK id, or null when unknown. */
     suspend fun myId(): Long? = ownerId()?.toLongOrNull()
 
-    /** The signed-in user's id: saved at login, else asked from VK once. */
     private suspend fun ownerId(): String? {
-        (userId()?.takeIf { it.isNotBlank() } ?: knownOwnerId)?.let { return it }
-        return runCatching {
-            throttled {
-                call("users.get", emptyMap())?.optJSONArray("response")?.optJSONObject(0)
-                    ?.optLong("id", 0L)?.takeIf { it != 0L }?.toString()
-            }
-        }.getOrNull()?.also { knownOwnerId = it }
+        val currentToken = token()?.takeIf { it.isNotBlank() } ?: return null
+        val owner = userId()?.toLongOrNull()?.takeIf { it > 0 }
+            ?: lookupOwnerId(currentToken)
+        return owner?.takeIf { token() == currentToken }?.toString()
     }
-
-    @Volatile
-    private var knownOwnerId: String? = null
 
     private fun parsePlaylists(arr: org.json.JSONArray?): List<VkPlaylist> =
         (0 until (arr?.length() ?: 0)).mapNotNull { index ->
@@ -825,7 +837,10 @@ class VkAudioProvider(
                 val arr = root?.optJSONArray("response")
                 arr?.optJSONObject(0)?.let(::parse)?.url
             }
-        }.onFailure { Timber.tag("AudioRace").d("vk stream ✘ %s: %s", match.trackId, it.message) }
+        }.onFailure {
+            Timber.tag("AudioRace").d("vk stream ✘ %s: %s", match.trackId, it.message)
+            throw it
+        }
             .getOrNull()
             ?.also { recentUrls[match.trackId] = it to now }
         val cached = recentUrls[match.trackId]?.takeIf { now - it.second < URL_TTL_MS }?.first
@@ -868,6 +883,35 @@ class VkAudioProvider(
     }
 
     companion object {
+        private val ownerHttp by lazy {
+            OkHttpClient.Builder()
+                .callTimeout(5, TimeUnit.SECONDS)
+                .dns(com.metrolist.music.utils.FallbackDns)
+                .build()
+        }
+
+        // Keep profile responses out of diagnostics and avoid changing token health during login.
+        suspend fun lookupOwnerId(token: String): Long? = runInterruptible(Dispatchers.IO) {
+            if (token.isBlank()) return@runInterruptible null
+            runCatching {
+                val body = FormBody.Builder()
+                    .add("access_token", token)
+                    .add("v", API_VERSION)
+                    .build()
+                val request = Request.Builder()
+                    .url("https://api.vk.com/method/users.get")
+                    .header("User-Agent", CLIENT_USER_AGENT)
+                    .post(body)
+                    .build()
+                ownerHttp.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    JSONObject(response.body?.string() ?: return@use null)
+                        .optJSONArray("response")?.optJSONObject(0)
+                        ?.optLong("id", 0L)?.takeIf { it > 0 }
+                }
+            }.getOrNull()
+        }
+
         /**
          * Asks VK for one track with [token], so "VK finds nothing" stops being a guess.
          *

@@ -12,6 +12,8 @@ import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.playback.SpotifyYouTubeMapper
 import com.metrolist.music.catalog.Catalog
 import com.metrolist.music.catalog.LikedSongsCache
+import com.metrolist.music.catalog.LikedSongsCache.Request
+import com.metrolist.music.catalog.VkExclusions
 import com.metrolist.spotify.models.SpotifyPaging
 import com.metrolist.spotify.models.SpotifySavedTrack
 import com.metrolist.spotify.models.SpotifyTrack
@@ -25,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -90,27 +93,78 @@ constructor(
         com.metrolist.music.portrait.PortraitBuilder.parseTime(saved.addedAt)?.let { addedAt[saved.track.id] = it }
     }
 
-    private val account: String get() = Catalog.source?.name ?: "none"
+    private val owner by lazy { Catalog.source }
+    private val account: String get() = owner?.name ?: "none"
+
+    @Volatile private var active = LikedSongsCache.request(account)
+
+    private fun Request.ensureCurrent() {
+        if (this != active || !current()) throw kotlinx.coroutines.CancellationException("VK library changed")
+    }
+
+    private inline fun Request.publish(block: () -> Unit) {
+        if (account != "VK") return block()
+        synchronized(VkExclusions) {
+            ensureCurrent()
+            block()
+        }
+    }
 
     init {
         // Opened again in this run: the list is on the first frame. Otherwise the screen was drawn
         // twice in a row while opening — empty, then with the whole list — and the second one stuttered.
-        LikedSongsCache.peek(account)?.takeIf { it.tracks.isNotEmpty() }?.let { cached ->
-            _tracks.value = cached.tracks
-            _total.value = cached.total
-            _allLoaded.value = true
-            _isLoading.value = false
+        LikedSongsCache.peek(active)?.takeIf { it.tracks.isNotEmpty() }?.let { cached ->
+            synchronized(VkExclusions) {
+                if (!active.current()) return@let
+                _tracks.value = cached.tracks
+                _total.value = cached.total
+                _allLoaded.value = true
+                _isLoading.value = false
+            }
         }
-        loadLikedSongs()
+        if (active.current()) loadLikedSongs() else _isLoading.value = false
+        if (account == "VK") viewModelScope.launch(Dispatchers.IO) {
+            // Equal exclusion maps (including two empty ones) do not signal an account switch.
+            var hidden = VkExclusions.entries.value.size
+            VkExclusions.version.collectLatest {
+                val next = LikedSongsCache.request(account)
+                val scope = next.scope
+                if (next == active) return@collectLatest
+                synchronized(VkExclusions) {
+                    if (next.scope != VkExclusions.accountScope() || next.revision != VkExclusions.revision) return@collectLatest
+                    val switched = active.scope != next.scope
+                    active = next
+                    val old = _tracks.value
+                    val kept = if (switched) emptyList() else old.filterNot { VkExclusions.contains(it.id) }
+                    _tracks.value = kept
+                    _total.value = if (switched) 0 else (_total.value - old.size + kept.size).coerceAtLeast(kept.size)
+                    val previous = hidden
+                    hidden = VkExclusions.entries.value.size
+                    // A removal can be applied locally to a complete list, without re-reading every page.
+                    if (!switched && hidden > previous && _allLoaded.value && !_isRefreshing.value) return@collectLatest
+                    nextOffset = 0
+                    addedAt.clear()
+                    _incomplete.value = false
+                    _isRefreshing.value = false
+                    _error.value = null
+                    _isLoading.value = kept.isEmpty() && scope.isNotEmpty()
+                    _allLoaded.value = false
+                }
+                if (scope.isNotEmpty()) loadLikedSongs(force = true)
+            }
+        }
     }
 
     fun refresh() {
+        val request = active
         viewModelScope.launch(Dispatchers.IO) {
-            _isRefreshing.value = true
-            Catalog.invalidateCaches()
-            // A complete list stays on screen until the new one is complete too.
-            loadLikedSongsInternal(quiet = _allLoaded.value && _tracks.value.isNotEmpty())
-            _isRefreshing.value = false
+            with(request) {
+                publish { _isRefreshing.value = true }
+                Catalog.invalidateCaches()
+                // A complete list stays on screen until the new one is complete too.
+                loadLikedSongsInternal(quiet = _allLoaded.value && _tracks.value.isNotEmpty())
+                publish { _isRefreshing.value = false }
+            }
         }
     }
 
@@ -118,20 +172,26 @@ constructor(
      * The kept list shows at once. Fresh, it is used as is; older, one request tells whether the
      * account changed, and only then the whole list is fetched again — behind the kept one.
      */
-    private fun loadLikedSongs() {
+    private fun loadLikedSongs(force: Boolean = false) {
+        val request = active
         viewModelScope.launch(Dispatchers.IO) {
-            val cached = LikedSongsCache.get(account)
-            if (cached == null || cached.tracks.isEmpty()) {
-                _isLoading.value = true
-                loadLikedSongsInternal(quiet = false)
-                return@launch
+            with(request) {
+                ensureCurrent()
+                val cached = LikedSongsCache.get(this)
+                if (cached == null || cached.tracks.isEmpty()) {
+                    publish { _isLoading.value = true }
+                    loadLikedSongsInternal(quiet = false)
+                    return@launch
+                }
+                publish {
+                    _tracks.value = cached.tracks
+                    _total.value = cached.total
+                    _allLoaded.value = true
+                    _isLoading.value = false
+                }
+                if (!force && cached.ageMs < LikedSongsCache.FRESH_MS) return@launch
+                if (force || !updateFromFirstPage(cached)) loadLikedSongsInternal(quiet = true)
             }
-            _tracks.value = cached.tracks
-            _total.value = cached.total
-            _allLoaded.value = true
-            _isLoading.value = false
-            if (cached.ageMs < LikedSongsCache.FRESH_MS) return@launch
-            if (!updateFromFirstPage(cached)) loadLikedSongsInternal(quiet = true)
         }
     }
 
@@ -139,24 +199,26 @@ constructor(
      * Compares the account's first page with the kept list: unchanged, or only new likes on top
      * (added right here), needs no more requests. False when the whole list must be fetched again.
      */
-    private suspend fun updateFromFirstPage(cached: LikedSongsCache.Cached): Boolean {
+    private suspend fun Request.updateFromFirstPage(cached: LikedSongsCache.Cached): Boolean {
         // No network: the kept list is all there is; asked again on the next opening.
-        val page = Catalog.likedSongs(limit = PAGE_SIZE, offset = 0).getOrNull() ?: return true
-        noteAdded(page.items)
+        val page = Catalog.likedSongsOf(owner, limit = PAGE_SIZE, offset = 0).getOrNull() ?: return true
+        publish { noteAdded(page.items) }
         val first = page.items.map { it.track }.filter { !it.isLocal }
         val firstIds = first.map { it.id }
         val keptIds = cached.tracks.map { it.id }
         val added = page.total - cached.total
         return when {
             added == 0 && keptIds.take(firstIds.size) == firstIds -> {
-                LikedSongsCache.touch(account)
+                LikedSongsCache.touch(this)
                 true
             }
             added in 1..firstIds.size && keptIds.take(firstIds.size - added) == firstIds.drop(added) -> {
                 val updated = first.take(added) + cached.tracks
-                _tracks.value = updated
-                _total.value = page.total
-                LikedSongsCache.put(account, updated, page.total, LikedSongsCache.addedAt(account) + addedAt)
+                publish {
+                    _tracks.value = updated
+                    _total.value = page.total
+                }
+                LikedSongsCache.put(this, updated, page.total, LikedSongsCache.addedAt(this) + addedAt)
                 true
             }
             else -> false
@@ -164,11 +226,13 @@ constructor(
     }
 
     /** [quiet]: the kept list stays as is until the new one is complete, and a failure says nothing. */
-    private suspend fun loadLikedSongsInternal(quiet: Boolean) {
-        _error.value = null
-        if (!quiet) {
-            _allLoaded.value = false
-            _incomplete.value = false
+    private suspend fun Request.loadLikedSongsInternal(quiet: Boolean) {
+        publish {
+            _error.value = null
+            if (!quiet) {
+                _allLoaded.value = false
+                _incomplete.value = false
+            }
         }
         val complete = try {
             loadAllPages(quiet)
@@ -179,65 +243,79 @@ constructor(
             false
         }
         if (quiet) return
-        _incomplete.value = !complete
-        _allLoaded.value = complete
-    }
-
-    /** Goes on loading from the first missing page, keeping what already arrived. */
-    fun resume() {
-        if (!_incomplete.value) return
-        _incomplete.value = false
-        viewModelScope.launch(Dispatchers.IO) {
-            val complete = try {
-                loadRemainingPages(_tracks.value.toMutableList(), _total.value, emit = true)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.e(e, "Liked songs loading stopped")
-                false
-            }
+        publish {
             _incomplete.value = !complete
             _allLoaded.value = complete
         }
     }
 
+    /** Goes on loading from the first missing page, keeping what already arrived. */
+    fun resume() {
+        val request = active
+        if (!_incomplete.value || !request.current()) return
+        _incomplete.value = false
+        viewModelScope.launch(Dispatchers.IO) {
+            with(request) {
+                ensureCurrent()
+                val complete = try {
+                    loadRemainingPages(_tracks.value.toMutableList(), _total.value, emit = true)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e, "Liked songs loading stopped")
+                    false
+                }
+                publish {
+                    _incomplete.value = !complete
+                    _allLoaded.value = complete
+                }
+            }
+        }
+    }
+
     /** A page, asked again a couple of times before giving up: one dropped request used to end the list. */
-    private suspend fun pageWithRetries(offset: Int): Result<SpotifyPaging<SpotifySavedTrack>> {
-        var result = Catalog.likedSongs(limit = PAGE_SIZE, offset = offset)
+    private suspend fun Request.pageWithRetries(offset: Int): Result<SpotifyPaging<SpotifySavedTrack>> {
+        var result = Catalog.likedSongsOf(owner, limit = PAGE_SIZE, offset = offset)
         var attempt = 0
         while (result.isFailure && attempt < PAGE_RETRIES) {
             delay(1_000L shl attempt)
+            ensureCurrent()
             attempt++
-            result = Catalog.likedSongs(limit = PAGE_SIZE, offset = offset)
+            result = Catalog.likedSongsOf(owner, limit = PAGE_SIZE, offset = offset)
         }
+        ensureCurrent()
         return result
     }
 
     /** Loads every page; false when it had to stop before the end. */
-    private suspend fun loadAllPages(quiet: Boolean): Boolean {
+    private suspend fun Request.loadAllPages(quiet: Boolean): Boolean {
         var complete = true
         // Liked songs of the connected account(s): Spotify, Yandex Music, or both merged without duplicates.
         pageWithRetries(offset = 0).onSuccess { paging ->
-            noteAdded(paging.items)
+            publish { noteAdded(paging.items) }
             val firstPage = paging.items
                 .map { it.track }
                 .filter { !it.isLocal }
 
             if (!quiet) {
                 // Emit first page immediately so the UI shows content within ~500ms
-                _total.value = paging.total
-                _tracks.value = firstPage
-                _isLoading.value = false
+                publish {
+                    _total.value = paging.total
+                    _tracks.value = firstPage
+                    _isLoading.value = false
+                }
             }
 
-            nextOffset = PAGE_SIZE
+            publish { nextOffset = PAGE_SIZE }
             complete = loadRemainingPages(firstPage.toMutableList(), paging.total, emit = !quiet)
         }.onFailure { e ->
             complete = false
             Timber.e(e, "Failed to load Spotify liked songs")
             if (!quiet) {
-                _error.value = e.message ?: "Failed to load liked songs"
-                _isLoading.value = false
+                publish {
+                    _error.value = e.message ?: "Failed to load liked songs"
+                    _isLoading.value = false
+                }
             }
         }
         return complete
@@ -249,7 +327,7 @@ constructor(
      * [resume]), so it never has gaps. Returns false when it stopped early. A complete list is kept
      * for the next opening; [emit] shows the pages as they arrive.
      */
-    private suspend fun loadRemainingPages(allTracks: MutableList<SpotifyTrack>, total: Int, emit: Boolean): Boolean {
+    private suspend fun Request.loadRemainingPages(allTracks: MutableList<SpotifyTrack>, total: Int, emit: Boolean): Boolean {
         while (nextOffset < total) {
             val offsets = (0 until PARALLEL_GROUP_SIZE)
                 .map { nextOffset + it * PAGE_SIZE }
@@ -260,19 +338,23 @@ constructor(
             for (result in results) {
                 val page = result.getOrElse { e ->
                     Timber.e(e, "Failed to load liked songs page at $nextOffset")
-                    if (emit) _tracks.value = allTracks.toList()
+                    if (emit) publish { _tracks.value = allTracks.toList() }
                     return false
                 }
-                noteAdded(page.items)
-                allTracks.addAll(page.items.map { it.track }.filter { !it.isLocal })
-                nextOffset += PAGE_SIZE
+                publish {
+                    noteAdded(page.items)
+                    allTracks.addAll(page.items.map { it.track }.filter { !it.isLocal })
+                    nextOffset += PAGE_SIZE
+                }
             }
-            if (emit) _tracks.value = allTracks.toList()
+            if (emit) publish { _tracks.value = allTracks.toList() }
         }
         Timber.d("SpotifyLikedSongs: Loaded ${allTracks.size} tracks (total=$total)")
-        _tracks.value = allTracks.toList()
-        _total.value = total
-        LikedSongsCache.put(account, allTracks.toList(), total, addedAt.toMap().takeIf { it.isNotEmpty() })
+        publish {
+            _tracks.value = allTracks.toList()
+            _total.value = total
+        }
+        LikedSongsCache.put(this, allTracks.toList(), total, addedAt.toMap().takeIf { it.isNotEmpty() })
         return true
     }
 
@@ -283,15 +365,24 @@ constructor(
      * the list so the heart/row disappears immediately; on failure it is restored on next refresh.
      */
     fun unlike(track: SpotifyTrack) {
-        val previous = _tracks.value
-        _tracks.value = previous.filterNot { it.id == track.id }
-        _total.value = (_total.value - 1).coerceAtLeast(0)
+        val request = active
+        val previous = synchronized(VkExclusions) {
+            if (!request.current()) return
+            val before = _tracks.value
+            VkExclusions.onHeart(track.id, false, track.name)
+            _tracks.value = before.filterNot { it.id == track.id }
+            _total.value = (_total.value - 1).coerceAtLeast(0)
+            before
+        }
         viewModelScope.launch(Dispatchers.IO) {
             Catalog.removeTrack(track.id).onFailure { e ->
                 Timber.e(e, "Failed to unlike Spotify track ${track.id}")
-                // Restore on failure.
-                _tracks.value = previous
-                _total.value = previous.size
+                // A failed VK write does not override the local choice.
+                if (!request.current() || VkExclusions.contains(track.id)) return@onFailure
+                request.publish {
+                    _tracks.value = previous
+                    _total.value = previous.size
+                }
             }
         }
     }

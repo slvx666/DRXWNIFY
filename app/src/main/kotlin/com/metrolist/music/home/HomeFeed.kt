@@ -97,53 +97,58 @@ object HomeFeed {
     private const val FORGOTTEN_AFTER_DAYS = 60L
 
     /** Bumped when the rows are chosen differently: a feed kept from before is rebuilt on the next start. */
-    const val FORMAT = 6
+    const val FORMAT = 9
 
     /** Below this an artist is only listened to, not loved: never a seed for recommendations. */
     private const val MIN_LOVE = 1.0
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
-    private var file: File? = null
+    private var directory: File? = null
+    private fun cache(source: String) = directory?.let { File(it, "home_feed_v9_$source.json") }
+    @Volatile private var owner: String? = null
     private val buildMutex = Mutex()
 
     private val _feed = MutableStateFlow<HomeFeedData?>(null)
     val feed: StateFlow<HomeFeedData?> = _feed
 
     fun init(context: Context) {
-        val f = File(context.filesDir, "home_feed.json")
-        file = f
-        runCatching {
-            if (f.exists()) {
-                val saved = json.decodeFromString(HomeFeedData.serializer(), f.readText())
-                _feed.value = if (saved.format == FORMAT) saved else saved.copy(similar = emptyList(), genreRows = emptyList())
-            }
-        }.onFailure { Timber.w(it, "HomeFeed: saved feed unreadable") }
+        directory = context.filesDir
     }
 
-    /** The main account changed: the rows are built anew on the next opening of the home page. */
     fun markStale() {
-        _feed.update { it?.copy(builtAt = 0) }
+        _feed.value = null
+        owner = null
     }
 
     /** Rebuilds the feed when it is older than [TTL_MS], or always with [force] (a pull to refresh). */
     suspend fun refresh(database: MusicDatabase, hideExplicit: Boolean, force: Boolean = false) = withContext(Dispatchers.IO) {
-        fun fresh() = _feed.value?.let { it.format == FORMAT && System.currentTimeMillis() - it.builtAt < TTL_MS } == true
-        if (!force && fresh()) return@withContext
+        Catalog.awaitAccounts()
         buildMutex.withLock {
-            if (!force && fresh()) return@withLock
-            if (!Catalog.ensureAuthenticated()) return@withLock
+            val main = Catalog.source ?: return@withLock
+            if (owner != main.name) {
+                val saved = runCatching {
+                    json.decodeFromString(HomeFeedData.serializer(), cache(main.name)?.readText() ?: return@runCatching null)
+                }.getOrNull()
+                if (Catalog.source != main) return@withLock
+                owner = main.name
+                _feed.value = saved?.takeIf { it.format == FORMAT }
+            }
+            if (!force && _feed.value?.let { System.currentTimeMillis() - it.builtAt < TTL_MS } == true) return@withLock
+            if (!Catalog.ensureAuthenticated(main) || Catalog.source != main) return@withLock
             // The day picks the rows; a pull to refresh picks anew.
             val rotation = if (force) Random.nextLong() else LocalDate.now().toEpochDay()
-            build(database, hideExplicit, rotation)
+            build(database, hideExplicit, rotation, main)
         }
     }
 
     private data class Favorite(val name: String, val id: String?, val score: Double)
 
-    private suspend fun build(database: MusicDatabase, hideExplicit: Boolean, rotation: Long) = coroutineScope {
-        val taste = taste(database)
+    private suspend fun build(database: MusicDatabase, hideExplicit: Boolean, rotation: Long, main: com.metrolist.music.constants.MetadataSource) = coroutineScope {
+        val taste = taste(database, main)
+        if (Catalog.source != main || owner != main.name) return@coroutineScope
         val favorites = resolveIds(taste.favorites)
         val catalogGate = Semaphore(6)
+        if (Catalog.source != main || owner != main.name) return@coroutineScope
         if (_feed.value == null) _feed.value = HomeFeedData()
         _feed.update { it?.copy(favoriteArtists = favorites.map { f -> f.name }) }
 
@@ -163,7 +168,7 @@ object HomeFeed {
         )
         parts.forEach { it.join() }
         _feed.update { it?.copy(builtAt = System.currentTimeMillis(), format = FORMAT) }
-        _feed.value?.let { save(it) }
+        if (Catalog.source == main && owner == main.name) _feed.value?.let { save(main.name, it) }
     }
 
     private suspend fun <T> section(name: String, block: suspend () -> T): T? =
@@ -199,7 +204,7 @@ object HomeFeed {
         val heardTitles: Set<String> = emptySet(),
     )
 
-    private suspend fun taste(database: MusicDatabase): Taste {
+    private suspend fun taste(database: MusicDatabase, main: com.metrolist.music.constants.MetadataSource): Taste {
         val love = HashMap<String, Double>()
         val names = HashMap<String, String>()
         val ids = HashMap<String, String>()
@@ -225,8 +230,14 @@ object HomeFeed {
         val chosenPerTrack = HashMap<String, Int>()
         val artistOfTrack = HashMap<String, String>()
         val heardTitles = HashSet<String>()
-        val allEvents = database.events().first()
-        // The whole history for what was heard at all (an album played years ago is not "unheard").
+        val liked = LikedSongsCache.recommendationTracks(main).distinctBy { it.id }
+        val likedAt = LikedSongsCache.addedAt(main.name)
+        val library = liked.mapTo(HashSet()) { it.id }
+        // Local history has no account owner. Only use plays of confirmed library tracks.
+        val allEvents = database.events().first().filter {
+            com.metrolist.music.resolver.FallbackIds.catalogIdOf(it.song.id) in library
+        }
+        // A confirmed library play keeps that release out of the unheard list.
         allEvents.forEach { e -> titleKey(e.song.song.title).takeIf { it.isNotEmpty() }?.let(heardTitles::add) }
         allEvents.take(5000).forEach { e ->
             val song = e.song
@@ -255,13 +266,6 @@ object HomeFeed {
         // Plain plays only break ties — capped, so a lot of listening alone never reaches MIN_LOVE.
         plays.forEach { (key, p) -> love.merge(key, minOf(0.5, p * 0.02), Double::plus) }
 
-        // Likes say what is loved, however long ago — in every linked account, not only the main one
-        // (with VK as the main account its likes alone made a thinner page: VK artists have no pages).
-        val source = Catalog.source
-        val sources = (listOfNotNull(source) + Catalog.state.value.connected).distinct()
-        val liked = sources.flatMap { s -> LikedSongsCache.get(s.name)?.tracks.orEmpty() }
-            .distinctBy { t -> t.artists.firstOrNull()?.name.orEmpty().lowercase() + "|" + t.name.lowercase() }
-        val likedAt = sources.fold(emptyMap<String, Long>()) { acc, s -> LikedSongsCache.addedAt(s.name) + acc }
         liked.forEach { t ->
             val artist = t.artists.firstOrNull() ?: return@forEach
             val key = note(artist.name, artist.id) ?: return@forEach
@@ -270,16 +274,16 @@ object HomeFeed {
             love.merge(key, 1.0, Double::plus)
             likes.merge(key, 1, Int::plus)
         }
-        database.likedSongs(SongSortType.CREATE_DATE, descending = true).first().forEach { s ->
-            val artist = s.artists.firstOrNull() ?: return@forEach
-            val key = note(artist.name, artist.id) ?: return@forEach
-            known += trackKey(artist.name, s.song.title)
-            titleKey(s.song.title).takeIf { it.isNotEmpty() }?.let(heardTitles::add)
+        val account = com.metrolist.music.catalog.AccountLikes.forRecommendations(main)
+        if (liked.isEmpty()) account.tracks.forEach { track ->
+            val artist = track.artists.firstOrNull() ?: return@forEach
+            val key = note(artist.second, artist.first) ?: return@forEach
+            known += trackKey(artist.second, track.title)
             love.merge(key, 1.0, Double::plus)
             likes.merge(key, 1, Int::plus)
         }
-        database.artistsBookmarked(ArtistSortType.CREATE_DATE, descending = true).first().forEach { a ->
-            val key = note(a.artist.name, a.artist.id) ?: return@forEach
+        account.artists.forEach { name ->
+            val key = note(name, null) ?: return@forEach
             love.merge(key, 4.0, Double::plus)
         }
 
@@ -612,7 +616,7 @@ object HomeFeed {
         return out
     }
 
-    private fun save(data: HomeFeedData) {
-        runCatching { file?.writeText(json.encodeToString(HomeFeedData.serializer(), data)) }
+    private fun save(source: String, data: HomeFeedData) {
+        runCatching { cache(source)?.writeText(json.encodeToString(HomeFeedData.serializer(), data)) }
     }
 }

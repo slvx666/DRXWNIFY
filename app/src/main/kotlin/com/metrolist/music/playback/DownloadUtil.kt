@@ -11,7 +11,6 @@ import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.media3.database.DatabaseProvider
 import androidx.media3.datasource.ResolvingDataSource
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.Download
@@ -20,7 +19,6 @@ import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import androidx.media3.exoplayer.offline.DownloadService
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.constants.AudioQuality
-import com.metrolist.music.constants.AudioQualityKey
 import androidx.media3.datasource.DataSpec
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.FormatEntity
@@ -37,7 +35,6 @@ import com.metrolist.music.resolver.ResolverPreferences
 import com.metrolist.music.utils.DownloadExportState
 import com.metrolist.music.utils.DownloadExporter
 import com.metrolist.music.utils.YTPlayerUtils
-import com.metrolist.music.utils.enumPreference
 import com.metrolist.spotify.SpotifyMapper
 import kotlinx.coroutines.withTimeout
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -80,11 +77,10 @@ constructor(
     private val TAG = "DownloadUtil"
     private val appContext = context
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
-    private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.HIGH)
+    private val audioQuality = AudioQuality.HIGH
     private val songUrlCache = HashMap<String, Pair<String, Long>>()
 
     /** Tracks whose copy from the player's cache broke off: downloaded from the source instead. */
-    private val cacheCopyFailed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** When each track was last checked for its best version before downloading. */
     private val bestChecked = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -160,36 +156,30 @@ constructor(
 
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
-            CacheDataSource
-                .Factory()
-                .setCache(playerCache)
-                .setUpstreamDataSourceFactory(
-                    OkHttpClient.Builder()
-                        // Bound stalled connections so a hung download eventually FAILS instead
-                        // of running forever — a never-ending download kept the dataSync
-                        // foreground service alive past Android 14's limit and crashed the app
-                        // (ForegroundServiceDidNotStopInTimeException). readTimeout is per-read
-                        // (between bytes), so it doesn't cut off legitimately long downloads.
-                        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                        .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                        .proxy(YouTube.proxy)
-                        .proxyAuthenticator { _, response ->
-                            YouTube.proxyAuth?.let { auth ->
-                                response.request.newBuilder()
-                                    .header("Proxy-Authorization", auth)
-                                    .build()
-                            } ?: response.request
-                        }
-                        .build()
-                        .let { client ->
-                            // meldhls:// (HLS-only providers such as SoundCloud) → one progressive stream.
-                            HlsConcatDataSource.Factory(OkHttpDataSource.Factory(client), client)
-                        },
-                ),
+            OkHttpClient.Builder()
+                // Bound stalled connections so a hung download eventually FAILS instead
+                // of running forever — a never-ending download kept the dataSync
+                // foreground service alive past Android 14's limit and crashed the app
+                // (ForegroundServiceDidNotStopInTimeException). readTimeout is per-read
+                // (between bytes), so it doesn't cut off legitimately long downloads.
+                .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .proxy(YouTube.proxy)
+                .proxyAuthenticator { _, response ->
+                    YouTube.proxyAuth?.let { auth ->
+                        response.request.newBuilder()
+                            .header("Proxy-Authorization", auth)
+                            .build()
+                    } ?: response.request
+                }
+                .build()
+                .let { client ->
+                    // meldhls:// (HLS-only providers such as SoundCloud) → one progressive stream.
+                    HlsConcatDataSource.Factory(OkHttpDataSource.Factory(client), client)
+                },
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
-            val length = if (dataSpec.length >= 0) dataSpec.length else 1
 
             // Fallback track (audio from Qobuz / VK / SoundCloud, or a YouTube alternate): resolve the
             // stream through the audio fallback engine and record FormatEntity/SongEntity rows so the
@@ -210,10 +200,6 @@ constructor(
                     songUrlCache.remove(mediaId)
                     return@Factory resolveFallbackDownload(dataSpec, mediaId)
                 }
-                // Only a whole cached track goes without an address: a warmed-up start alone failed
-                // the download where the cached part ended. Not after a copy from the cache broke off
-                // at its end (a length noted wrong when it played): then from the source itself.
-                if (mediaId !in cacheCopyFailed && playerCache.holdsWhole(mediaId)) return@Factory dataSpec
                 songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
                     return@Factory dataSpec.withUri(it.first.toUri())
                 }
@@ -224,10 +210,6 @@ constructor(
             // YouTube's ~130): that version is downloaded, under the same id, so the player plays it
             // from the download from then on.
             betterThanYouTube(dataSpec, mediaId)?.let { return@Factory it }
-
-            if (playerCache.isCached(mediaId, dataSpec.position, length)) {
-                return@Factory dataSpec
-            }
 
             songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
                 return@Factory dataSpec.withUri(it.first.toUri())
@@ -792,7 +774,6 @@ constructor(
                     androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
             }
         ) {
-            cacheCopyFailed += mediaId
             // The parts already downloaded may belong to another upload of the track (a longer one
             // chosen earlier): resumed with the new, shorter one, the old length made it "end early".
             runCatching { downloadCache.removeResource(mediaId) }

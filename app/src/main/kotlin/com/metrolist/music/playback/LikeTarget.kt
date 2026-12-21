@@ -33,7 +33,8 @@ import kotlinx.coroutines.withContext
 object LikeTarget {
     /** The catalog (Spotify / Yandex Music) id behind [mediaId], from memory only. */
     fun catalogIdFast(mediaId: String?): String? {
-        if (mediaId.isNullOrBlank() || SourceSearch.isSourceTrack(mediaId)) return null
+        if (mediaId.isNullOrBlank()) return null
+        if (SourceSearch.isSourceTrack(mediaId)) return null
         // YouTube Music the main account: a video is its own track there, whatever else it plays for.
         if (youTubeMain() && com.metrolist.music.catalog.YtmCatalog.isVideoId(mediaId)) return mediaId
         return SpotifyMetadataRegistry.get(mediaId)?.id?.takeIf { it.isNotBlank() }
@@ -112,7 +113,13 @@ fun rememberLikeSyncs(database: MusicDatabase, mediaId: String?, catalogId: Stri
  * app), or — for a VK track — in the user's VK music. Episodes show whether they are saved.
  */
 @Composable
-fun rememberTrackLiked(database: MusicDatabase, mediaId: String?, catalogId: String? = null): Boolean {
+fun rememberTrackLiked(database: MusicDatabase, mediaId: String?, catalogId: String? = null): Boolean =
+    androidx.compose.runtime.key(database, mediaId, catalogId) {
+        trackLikedState(database, mediaId, catalogId)
+    }
+
+@Composable
+private fun trackLikedState(database: MusicDatabase, mediaId: String?, catalogId: String?): Boolean {
     val song by remember(mediaId) { mediaId?.let { database.song(it) } ?: flowOf(null) }
         .collectAsState(initial = null)
     val resolvedCatalogId by produceState(catalogId ?: LikeTarget.catalogIdFast(mediaId), mediaId, catalogId) {
@@ -126,6 +133,11 @@ fun rememberTrackLiked(database: MusicDatabase, mediaId: String?, catalogId: Str
     val entity = song?.song
     if (entity?.isEpisode == true) return entity.inLibrary != null
     val vkTrackId = LikeTarget.vkTrackIdOf(mediaId)
+    val vkCatalog = resolvedCatalogId?.takeIf { it.startsWith("src:VK:") } ?: vkTrackId?.let { "src:VK:" + it }
+    if (vkCatalog != null) {
+        val excluded by com.metrolist.music.catalog.VkExclusions.entries.collectAsState()
+        if (excluded.isNotEmpty() && com.metrolist.music.catalog.VkExclusions.contains(vkCatalog)) return false
+    }
     val savedInVk = vkTrackId != null && VkMusic.likesToAccount && VkMusic.isTrackSaved(vkTrackId, vkSaved)
     if (entity?.liked == true || savedInVk || resolvedCatalogId?.let { it in likedOnAccount } == true) return true
     // Another version of the song liked on the account (the single, for the album's track).
@@ -157,6 +169,6 @@ fun LikedBadge(mediaId: String) {
 @Composable
 fun rememberCatalogTrackLiked(database: MusicDatabase, catalogId: String, youtubeId: String?): Boolean {
     val viaFallback = rememberTrackLiked(database, FallbackIds.of(catalogId), catalogId)
-    val viaYouTube = rememberTrackLiked(database, youtubeId, catalogId)
+    val viaYouTube = youtubeId != null && rememberTrackLiked(database, youtubeId, catalogId)
     return viaFallback || viaYouTube
 }

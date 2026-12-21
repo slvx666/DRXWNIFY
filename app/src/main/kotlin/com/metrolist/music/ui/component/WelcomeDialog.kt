@@ -10,6 +10,7 @@ import com.metrolist.music.ui.theme.inkTone
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,8 @@ import com.metrolist.music.R
 
 const val DRXWNIFY_GITHUB_URL = "https://github.com/slvx666/DRXWNIFY"
 private val SpotifyGreen = Color(0xFF1ED760)
+/** The pink of the Classic icon's wordmark: the welcome's own accent (points, GitHub link). */
+private val DrxwnifyPink = Color(0xFFFB3C9B)
 val YandexMusicYellow = Color(0xFFFFCC00)
 
 /**
@@ -72,7 +75,7 @@ fun WelcomeDialog(
     val context = LocalContext.current
     val body: @Composable () -> Unit = {
         val green = paperTone(SpotifyGreen)
-        val greenInk = inkTone(SpotifyGreen)
+        val accentInk = inkTone(DrxwnifyPink)
         val yellow = paperTone(YandexMusicYellow)
         Surface(
             shape = RoundedCornerShape(28.dp),
@@ -85,11 +88,14 @@ fun WelcomeDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
             ) {
-                // The app's own street-art logo, cut out of its black square (no background of its own).
+                // The app's name as on the icon: the street-art wordmark alone (no square, no
+                // background, no splashes).
                 androidx.compose.foundation.Image(
-                    painter = painterResource(R.drawable.welcome_logo),
+                    painter = painterResource(R.drawable.drxwnify_wordmark),
                     contentDescription = null,
-                    modifier = Modifier.size(112.dp),
+                    modifier = Modifier
+                        .width(220.dp)
+                        .aspectRatio(1113f / 627f),
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
@@ -178,7 +184,7 @@ fun WelcomeDialog(
                         Text(
                             text = "github.com/slvx666/DRXWNIFY",
                             style = MaterialTheme.typography.bodySmall,
-                            color = greenInk,
+                            color = accentInk,
                         )
                     }
                     Icon(
@@ -293,7 +299,7 @@ fun YandexMusicBadge(
 
 @Composable
 private fun WelcomePoint(icon: Int, text: Int) {
-    val greenInk = inkTone(SpotifyGreen)
+    val accentInk = inkTone(DrxwnifyPink)
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.Start,
@@ -306,9 +312,9 @@ private fun WelcomePoint(icon: Int, text: Int) {
             modifier = Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .background(greenInk.copy(alpha = 0.15f)),
+                .background(accentInk.copy(alpha = 0.15f)),
         ) {
-            Icon(painterResource(icon), null, tint = greenInk, modifier = Modifier.size(18.dp))
+            Icon(painterResource(icon), null, tint = accentInk, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(12.dp))
         Text(

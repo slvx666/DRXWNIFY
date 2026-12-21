@@ -235,13 +235,17 @@ fun VkLoginScreen(navController: NavController) {
     var vkRelogin by remember { mutableStateOf(false) }
     var vkMainBefore by remember { mutableStateOf<MetadataSource?>(null) }
 
-    suspend fun saveToken(token: String, userId: String?) {
+    suspend fun saveToken(token: String, userId: String?, trustUserIdFallback: Boolean = false): String? {
+        val ownerId = VkAudioProvider.lookupOwnerId(token)
+            ?: if (trustUserIdFallback) userId?.trim()?.toLongOrNull()?.takeIf { it > 0 } else null
+        if (ownerId == null) return context.getString(R.string.vk_account_unverified)
         vkRelogin = context.dataStore.get(VkAccessTokenKey, "").isNotEmpty()
         vkMainBefore = com.metrolist.music.catalog.Catalog.source
         context.dataStore.edit { prefs ->
             prefs[VkAccessTokenKey] = token
-            userId?.let { prefs[VkUserIdKey] = it }
+            prefs[VkUserIdKey] = ownerId.toString()
         }
+        com.metrolist.music.catalog.VkExclusions.selectAccount(ownerId.toString(), true, token)
         // The check runs on an IO thread, so the toast has to be handed back to the main one.
         val access = VkAudioProvider.checkAudioAccess(token)
         if (access is VkAudioAccess.Failed) {
@@ -257,6 +261,7 @@ fun VkLoginScreen(navController: NavController) {
                 ).show()
             }
         }
+        return null
     }
 
     if (useWebLogin) {
@@ -268,8 +273,7 @@ fun VkLoginScreen(navController: NavController) {
             onConnected = { nav -> nav.afterAccountLinked(MetadataSource.VK, vkRelogin, vkMainBefore) },
             onToken = { params ->
                 val token = params["access_token"] ?: return@OAuthTokenLoginScreen "no token"
-                saveToken(token, params["user_id"])
-                null
+                saveToken(token, params["user_id"], trustUserIdFallback = false)
             },
         )
         return
@@ -340,13 +344,17 @@ fun VkLoginScreen(navController: NavController) {
             )
             when (result) {
                 is VkDirectAuth.Result.Success -> {
-                    saveToken(result.token, result.userId)
-                    loginPrefs.edit().putString("login", if (byPhone) phone.text else email.trim()).putBoolean("byPhone", byPhone).apply()
-                    // Hands login + password to the password manager ("Save password?").
-                    runCatching { autofill?.commit() }
-                    password = ""
-                    Toast.makeText(context, context.getString(R.string.login_connected), Toast.LENGTH_SHORT).show()
-                    navController.afterAccountLinked(MetadataSource.VK, vkRelogin, vkMainBefore)
+                    val saveError = saveToken(result.token, result.userId, trustUserIdFallback = true)
+                    if (saveError != null) {
+                        error = saveError
+                    } else {
+                        loginPrefs.edit().putString("login", if (byPhone) phone.text else email.trim()).putBoolean("byPhone", byPhone).apply()
+                        // Hands login + password to the password manager ("Save password?").
+                        runCatching { autofill?.commit() }
+                        password = ""
+                        Toast.makeText(context, context.getString(R.string.login_connected), Toast.LENGTH_SHORT).show()
+                        navController.afterAccountLinked(MetadataSource.VK, vkRelogin, vkMainBefore)
+                    }
                 }
                 is VkDirectAuth.Result.NeedCode -> {
                     val first = needCode == null
@@ -612,8 +620,18 @@ fun VkLoginScreen(navController: NavController) {
                 val pasted = value.trim().substringAfter("access_token=").substringBefore('&').trim()
                 if (pasted.isNotEmpty()) {
                     scope.launch {
-                        saveToken(pasted, null)
-                        navController.afterAccountLinked(MetadataSource.VK, vkRelogin, vkMainBefore)
+                        val saveError = saveToken(pasted, null, trustUserIdFallback = false)
+                        if (saveError != null) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.login_failed_reason, saveError),
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        } else {
+                            navController.afterAccountLinked(MetadataSource.VK, vkRelogin, vkMainBefore)
+                        }
                     }
                 }
             },

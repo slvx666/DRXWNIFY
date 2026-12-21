@@ -47,15 +47,17 @@ class HlsConcatDataSource(
     private val client: OkHttpClient,
     /** Playback: "whole" tracks start after their first segment instead of after all of them. */
     private val streamWhole: Boolean = false,
+    private val playback: Boolean = false,
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     class Factory(
         private val upstreamFactory: DataSource.Factory,
         private val client: OkHttpClient,
         private val streamWhole: Boolean = false,
+        private val playback: Boolean = false,
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource =
-            HlsConcatDataSource(upstreamFactory.createDataSource(), client, streamWhole)
+            HlsConcatDataSource(upstreamFactory.createDataSource(), client, streamWhole, playback)
     }
 
     /** Output layout: [urls] in order, each producing [sizes] bytes (null = unknown, stream from start). */
@@ -106,14 +108,10 @@ class HlsConcatDataSource(
         if (dataSpec.uri.getQueryParameter(WHOLE_PARAM) == "1") {
             return if (streamWhole) openStreamed(dataSpec, playlistUrl) else openWhole(dataSpec, playlistUrl)
         }
-        val l = layoutCache.get(playlistUrl) ?: loadLayout(playlistUrl).also { if (it.sizes != null) layoutCache.put(playlistUrl, it) }
-        // AAC whose output length could not be worked out (a probe failed on a weak network): without
-        // a length the player can neither seek nor resume after a dropped connection — it starts the
-        // track over. Built whole instead (a few MB), which gives the exact length.
-        if (l.adts != null && l.sizes == null) {
-            val bytes = wholeCache.get(playlistUrl) ?: assembleAdts(l, l.adts).also { wholeCache.put(playlistUrl, it) }
-            return serveBytes(dataSpec, bytes)
-        }
+        wholeCache.get(playlistUrl)?.let { return serveBytes(dataSpec, it) }
+        val prepared = preparePlaylist(playlistUrl, whole = false)
+        prepared.bytes?.let { return serveBytes(dataSpec, it) }
+        val l = checkNotNull(prepared.layout)
         layout = l
 
         val position = dataSpec.position
@@ -151,7 +149,46 @@ class HlsConcatDataSource(
      * and working seeking. A track is ~10 MB at 320 kbps, fetched in parallel.
      */
     private fun openWhole(dataSpec: DataSpec, playlistUrl: String): Long {
-        val bytes = wholeCache.get(playlistUrl) ?: run {
+        val bytes = wholeCache.get(playlistUrl) ?: checkNotNull(preparePlaylist(playlistUrl, whole = true).bytes)
+        return serveBytes(dataSpec, bytes)
+    }
+
+    private var preparationCalls: HlsCalls? = null
+
+    private fun <T> request(request: Request, block: (okhttp3.Response) -> T): T {
+        val call = client.newCall(request)
+        val group = preparationCalls ?: return call.execute().use(block)
+        return group.run(call) { it.execute().use(block) }
+    }
+
+    private class Prepared(val layout: Layout? = null, val bytes: ByteArray? = null)
+
+    private fun preparePlaylist(playlistUrl: String, whole: Boolean): Prepared {
+        // Only playback has a short deadline. Downloads retain their original retry policy.
+        if (!playback) return buildPlaylist(playlistUrl, whole)
+        return try {
+            preparations.load("$whole:$playlistUrl", if (whole) 20_000L else 12_000L) { calls ->
+                // Keep worker state independent of the reader, which may close and reopen.
+                HlsConcatDataSource(upstream, client).apply { preparationCalls = calls }
+                    .buildPlaylist(playlistUrl, whole)
+            }
+        } catch (e: HlsStartupTimeout) {
+            com.metrolist.music.resolver.AudioDiagnostics.warn("HLS preparation timed out (whole=$whole), switching source")
+            throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+        }
+    }
+
+    private fun buildPlaylist(playlistUrl: String, whole: Boolean): Prepared {
+        wholeCache.get(playlistUrl)?.let { return Prepared(bytes = it) }
+        if (!whole) {
+            val l = layoutCache.get(playlistUrl) ?: loadLayout(playlistUrl).also {
+                if (it.sizes != null) layoutCache.put(playlistUrl, it)
+            }
+            // Unknown AAC length requires exact assembly for seeking.
+            if (l.adts == null || l.sizes != null) return Prepared(layout = l)
+            return Prepared(bytes = assembleAdts(l, l.adts).also { wholeCache.put(playlistUrl, it) })
+        }
+        val bytes = run {
             val started = System.currentTimeMillis()
             val assembled = try {
                 assembleWhole(playlistUrl)
@@ -170,7 +207,7 @@ class HlsConcatDataSource(
                 )
             }
         }
-        return serveBytes(dataSpec, bytes)
+        return Prepared(bytes = bytes)
     }
 
     /**
@@ -278,8 +315,8 @@ class HlsConcatDataSource(
         val parts = arrayOfNulls<ByteArray>(l.urls.size)
         val latch = CountDownLatch(l.urls.size)
         val executor = segmentPool
-        l.urls.forEachIndexed { i, url ->
-            executor.execute {
+        val tasks = l.urls.mapIndexed { i, url ->
+            executor.submit {
                 try {
                     parts[i] = segmentCache.get(url) ?: retrying { Fmp4AdtsTransmuxer.transmux(fetchBytes(url, null), config) }
                 } finally {
@@ -287,8 +324,12 @@ class HlsConcatDataSource(
                 }
             }
         }
-        if (!latch.await(WHOLE_TIMEOUT_S, TimeUnit.SECONDS)) {
-            throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+        try {
+            if (!latch.await(WHOLE_TIMEOUT_S, TimeUnit.SECONDS)) {
+                throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+            }
+        } finally {
+            if (latch.count > 0) tasks.forEach { it.cancel(true) }
         }
         if (parts.any { it == null }) throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
         return java.io.ByteArrayOutputStream(parts.sumOf { it!!.size }).apply { parts.forEach { write(it!!) } }.toByteArray()
@@ -296,9 +337,11 @@ class HlsConcatDataSource(
 
     private fun <T : Any> retrying(block: () -> T?): T? {
         repeat(PROBE_ATTEMPTS) { attempt ->
+            if (Thread.currentThread().isInterrupted || preparationCalls?.cancelled == true) throw java.io.InterruptedIOException()
             val result = runCatching(block)
             result.getOrNull()?.let { return it }
             val ex = result.exceptionOrNull()
+            if (ex is InterruptedException || preparationCalls?.cancelled == true) throw java.io.InterruptedIOException()
             // A server out of reach stays out of reach: asking it twice more only adds silence.
             if (ex is HostUnreachableException || ex?.cause is HostUnreachableException) throw ex
             // Server returned HTTP 5xx or bad status (e.g. 504 Gateway Timeout, 502, 403, 404):
@@ -327,13 +370,13 @@ class HlsConcatDataSource(
         // over a VPN made one of them time out, and a single lost segment failed the whole track
         // after ~45 s of silence (Drudkh – "Solitude" then fell back to Bandcamp).
         val executor = segmentPool
-        urls.forEachIndexed { i, url ->
-            executor.execute {
-                if (failure.get() != null) return@execute
+        val tasks = urls.mapIndexed { i, url ->
+            executor.submit {
                 try {
+                    if (failure.get() != null) return@submit
                     val raw = retrying { fetchBytes(url, null) }
                         ?: throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
-                    if (failure.get() != null) return@execute
+                    if (failure.get() != null) return@submit
                     val segmentIndex = i - offset
                     val key = if (segmentIndex >= 0) playlist.keys.getOrNull(segmentIndex) else null
                     parts[i] = if (key == null) {
@@ -349,8 +392,12 @@ class HlsConcatDataSource(
                 }
             }
         }
-        if (!latch.await(WHOLE_TIMEOUT_S, TimeUnit.SECONDS)) {
-            throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+        try {
+            if (!latch.await(WHOLE_TIMEOUT_S, TimeUnit.SECONDS)) {
+                throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+            }
+        } finally {
+            if (latch.count > 0) tasks.forEach { it.cancel(true) }
         }
         failure.get()?.let { t ->
             throw t as? DataSourceException
@@ -560,18 +607,19 @@ class HlsConcatDataSource(
                 "after ${System.currentTimeMillis() - started} ms",
         )
         try {
-            client.newCall(builder.build()).execute().use { r ->
+            return request(builder.build()) { r ->
                 // A range from the start of an empty segment: there is nothing to send, not an error.
-                if (r.code == 416 && range?.startsWith("bytes=0-") == true) return ByteArray(0)
+                if (r.code == 416 && range?.startsWith("bytes=0-") == true) return@request ByteArray(0)
                 if (!r.isSuccessful) {
                     report("HTTP ${r.code}")
                     throw DataSourceException(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
                 }
-                return r.body?.bytes() ?: throw DataSourceException(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+                r.body?.bytes() ?: throw DataSourceException(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
             }
         } catch (e: DataSourceException) {
             throw e
         } catch (e: IOException) {
+            if (preparationCalls?.cancelled == true) throw java.io.InterruptedIOException()
             report("${e.javaClass.simpleName} ${e.message?.take(120).orEmpty()}")
             val host = CdnHosts.hostOf(url)
             if (host != null && CdnHosts.isUnreachable(e)) {
@@ -617,7 +665,7 @@ class HlsConcatDataSource(
 
     private fun headSize(url: String): Long? {
         val request = Request.Builder().url(url).head().header("User-Agent", USER_AGENT).build()
-        return client.newCall(request).execute().use { r ->
+        return request(request) { r ->
             if (r.isSuccessful) r.header("Content-Length")?.toLongOrNull() else null
         }
     }
@@ -631,8 +679,8 @@ class HlsConcatDataSource(
         val results = java.util.concurrent.atomic.AtomicLongArray(urls.size).apply { for (i in 0 until length()) set(i, -1L) }
         val latch = CountDownLatch(urls.size)
         val executor = client.dispatcher.executorService
-        urls.forEachIndexed { i, url ->
-            executor.execute {
+        val tasks = urls.mapIndexed { i, url ->
+            executor.submit {
                 try {
                     results.set(i, runCatching { block(url) }.getOrNull() ?: -1L)
                 } finally {
@@ -640,7 +688,11 @@ class HlsConcatDataSource(
                 }
             }
         }
-        latch.await(SIZE_PROBE_TIMEOUT_S, TimeUnit.SECONDS)
+        try {
+            latch.await(SIZE_PROBE_TIMEOUT_S, TimeUnit.SECONDS)
+        } finally {
+            if (latch.count > 0) tasks.forEach { it.cancel(true) }
+        }
         val out = LongArray(urls.size) { results.get(it) }
         for (i in out.indices) {
             if (out[i] < 0) out[i] = retrying { block(urls[i]) } ?: return null
@@ -660,6 +712,7 @@ class HlsConcatDataSource(
         private const val WHOLE_TIMEOUT_S = 90L
         private const val SEGMENT_PARALLELISM = 8
 
+        private val preparations = HlsPreparation<Prepared>(java.util.concurrent.Executors.newFixedThreadPool(4))
         private val layoutCache = LruCache<String, Layout>(16)
 
         /** Segment downloads for whole tracks: bounded, so a long track doesn't open 70 connections at once. */

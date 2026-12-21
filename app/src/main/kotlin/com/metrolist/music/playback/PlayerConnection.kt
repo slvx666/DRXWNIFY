@@ -235,6 +235,14 @@ class PlayerConnection(
     }
 
     fun playQueue(queue: Queue) {
+        // Ignore the tap before the service cancels the current stream or replaces its queue.
+        val selectedId = when (queue) {
+            is com.metrolist.music.playback.queues.SpotifyQueue -> queue.seedId
+            is com.metrolist.music.playback.queues.SearchResultsQueue -> queue.selectedId
+            is com.metrolist.music.playback.queues.ListQueue -> queue.items.getOrNull(queue.startIndex)?.mediaId
+            else -> queue.preloadItem?.id
+        }
+        if (!allowInternalSync && BlockedTracks.isBlocked(selectedId)) return
         // Block if Listen Together guest (unless internal sync)
         if (!allowInternalSync && shouldBlockPlaybackChanges?.invoke() == true) {
             Timber.tag("PlayerConnection").d("playQueue blocked - Listen Together guest")

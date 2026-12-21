@@ -42,6 +42,26 @@ object LikeJournal {
             }.onFailure { Timber.w(it, "LikeJournal: cannot open") }
             file = f
         }
+        writer.execute { logDays(f) }
+    }
+
+    /** Hearts per day (likes / unlikes) in the log: shows a day when many likes were taken back at once. */
+    private fun logDays(f: File) {
+        runCatching {
+            val days = java.util.TreeMap<String, IntArray>()
+            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+            synchronized(lock) {
+                f.bufferedReader().useLines { lines ->
+                    lines.drop(1).forEach { line ->
+                        val parts = line.split('\t')
+                        val ts = parts.getOrNull(0)?.toLongOrNull() ?: return@forEach
+                        val day = days.getOrPut(fmt.format(java.util.Date(ts))) { IntArray(2) }
+                        if (parts.getOrNull(1) == "1") day[0]++ else day[1]++
+                    }
+                }
+            }
+            days.forEach { (day, n) -> Timber.i("LikeJournal: %s liked %d, unliked %d", day, n[0], n[1]) }
+        }
     }
 
     /** The listener liked ([liked] true) or unliked the song [songId] just now. */

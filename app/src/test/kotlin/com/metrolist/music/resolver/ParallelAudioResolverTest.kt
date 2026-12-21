@@ -172,6 +172,16 @@ class ParallelAudioResolverTest {
     }
 
     @Test
+    fun exactSpeedMatchStartsWithoutWaitingForPreferredProvider() = runBlocking {
+        val preferred = FakeProvider(AudioProviderId.YOUTUBE, 2_000, found = true)
+        val ready = FakeProvider(AudioProviderId.SOUNDCLOUD, 20, found = true, confidence = 0.95)
+        val outcome = resolver(soft = 900).resolve(query, listOf(preferred, ready))
+        assertEquals(AudioProviderId.SOUNDCLOUD, outcome.winner?.provider)
+        assertTrue(preferred.cancelled.get())
+        assertTrue(outcome.elapsedMs < 800)
+    }
+
+    @Test
     fun fastHigherPriorityProviderWins() = runBlocking {
         val yt = FakeProvider(AudioProviderId.YOUTUBE, 50, found = true)
         val sc = FakeProvider(AudioProviderId.SOUNDCLOUD, 10, found = true)

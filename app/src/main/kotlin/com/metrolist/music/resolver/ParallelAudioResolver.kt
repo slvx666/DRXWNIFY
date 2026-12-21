@@ -137,6 +137,9 @@ class ParallelAudioResolver(
 
         fun decideBySpeed(now: Long): ProviderMatch? {
             val best = preferred(found.values, ::rank).firstOrNull() ?: return null
+            // In speed mode an exact match is already good enough: don't wait for an earlier-ranked
+            // provider to answer when another provider has the right track ready now.
+            if (best.confidence >= AUTO_INSTANT_MATCH) return best
             val higherPending = waitable().any { rank(it) < rank(best.provider) }
             // A doubtful match doesn't end the race early: a slower provider may still have the exact track.
             val couldBeBeaten = best.confidence < STRONG_MATCH && pending.isNotEmpty()

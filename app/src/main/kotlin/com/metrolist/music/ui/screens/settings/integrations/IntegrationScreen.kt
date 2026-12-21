@@ -55,6 +55,7 @@ fun IntegrationScreen(
             .windowInsetsPadding(LocalPlayerAwareWindowInsets.current)
             .padding(horizontal = 16.dp),
     ) {
+        val (lastFmSession) = rememberPreference(com.metrolist.music.constants.LastFMSessionKey, "")
         val (discordToken) = rememberPreference(DiscordTokenKey, "")
         val (ytCookie) = rememberPreference(InnerTubeCookieKey, "")
         val (spotifyToken) = rememberPreference(SpotifyAccessTokenKey, "")
@@ -207,6 +208,13 @@ fun IntegrationScreen(
                     onClick = {
                         navController.navigate("settings/integrations/youtube")
                     }
+                ),
+                IntegrationCardItem(
+                    icon = painterResource(R.drawable.music_note),
+                    title = { Text("Last.fm") },
+                    description = { Text(stringResource(R.string.integration_lastfm_description)) },
+                    trailingContent = if (lastFmSession.isNotBlank()) connected else null,
+                    onClick = { navController.navigate("settings/integrations/lastfm") }
                 ),
                 IntegrationCardItem(
                     icon = painterResource(R.drawable.discord),

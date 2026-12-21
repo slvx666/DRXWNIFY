@@ -24,10 +24,8 @@ import timber.log.Timber
 import java.io.File
 
 /**
- * What the listener liked and followed in their linked accounts — Spotify, Yandex Music, VK ("My
- * music") — counted like the likes and follows made in the app: for the newcomer threshold and the
- * taste the recommendations are built from. Kept on the device per account, so a source that doesn't
- * answer this time (no VPN, an expired VK token) still counts with what it gave last time.
+ * Likes and follows of the main account only. Other linked accounts may serve audio
+ * without influencing recommendation seeds or the newcomer threshold.
  */
 object AccountLikes {
     /** A liked track: its title and its first artists (catalog id when there is one, and name). */
@@ -48,7 +46,8 @@ object AccountLikes {
     private const val SOURCE_TIMEOUT_MS = 20_000L
 
     private val mutex = Mutex()
-    private var cached: Pair<Long, Likes>? = null
+    @Volatile private var cached: Triple<String, Long, Likes>? = null
+    private fun mainKey() = Catalog.source?.name?.lowercase().orEmpty()
 
     private var appContext: Context? = null
 
@@ -62,23 +61,32 @@ object AccountLikes {
 
     /** What the accounts gave last time, without asking them (for when there is no time to wait). */
     fun lastKnown(): Likes {
-        cached?.let { return it.second }
-        val saved = saved()
-        return saved.keys().asSequence().mapNotNull { saved.optJSONObject(it)?.let(::fromJson) }
-            .fold(Likes(emptyList(), emptyList())) { a, b -> a + b }
+        val key = mainKey()
+        cached?.takeIf { it.first == key }?.let { return it.third }
+        return saved().optJSONObject(key)?.let(::fromJson) ?: Likes(emptyList(), emptyList())
     }
 
-    /** Likes and follows of every linked account (asked again at most every [FRESH_MS]). */
+    /** A complete account snapshot, including an empty one, supersedes earlier samples. */
+    fun forRecommendations(source: com.metrolist.music.constants.MetadataSource): Likes {
+        val empty = Likes(emptyList(), emptyList())
+        if (Catalog.source != source) return empty
+        val sample = lastKnown()
+        if (Catalog.source != source) return empty
+        return if (LikedSongsCache.get(source.name) == null) sample else sample.copy(tracks = emptyList())
+    }
+
+    /** Only the current main account contributes to recommendations. */
     suspend fun all(): Likes = mutex.withLock {
-        cached?.takeIf { System.currentTimeMillis() - it.first < FRESH_MS }?.let { return@withLock it.second }
         Catalog.awaitAccounts()
+        val key = mainKey()
+        cached?.takeIf { it.first == key && System.currentTimeMillis() - it.second < FRESH_MS }?.let { return@withLock it.third }
         val saved = saved()
         val state = Catalog.state.value
         val sources = buildMap<String, suspend () -> Likes?> {
-            if (state.spotifyConnected) put("spotify", ::spotify)
-            if (state.yandexConnected) put("yandex", ::yandex)
-            if (VkMusic.isReady) put("vk", ::vk)
-            if (state.youtubeConnected) put("youtube", ::youtube)
+            if (key == "spotify" && state.spotifyConnected) put(key, ::spotify)
+            if (key == "yandex" && state.yandexConnected) put(key, ::yandex)
+            if (key == "vk" && VkMusic.isReady) put(key, ::vk)
+            if (key == "youtube" && state.youtubeConnected) put(key, ::youtube)
         }
         val fresh = coroutineScope {
             sources.mapValues { (name, fetch) ->
@@ -98,7 +106,7 @@ object AccountLikes {
         }
         runCatching { file()?.writeText(out.toString()) }
         Timber.i("AccountLikes: %d tracks, %d artists from %s", all.tracks.size, all.artists.size, sources.keys)
-        cached = System.currentTimeMillis() to all
+        cached = Triple(key, System.currentTimeMillis(), all)
         all
     }
 

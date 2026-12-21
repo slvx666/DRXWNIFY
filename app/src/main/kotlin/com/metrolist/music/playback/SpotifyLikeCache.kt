@@ -99,8 +99,29 @@ object SpotifyLikeCache {
         liked: Set<String> = _liked.value,
     ): List<String> {
         val own = id?.takeIf { it in liked }
-        val others = songs.versionsOf(title, artists, durationSec, exceptId = id).map { it.id }.filter { it in liked }
+        val source = id?.let(com.metrolist.music.catalog.Catalog::sourceOf)
+        val others = songs.versionsOf(title, artists, durationSec, exceptId = id).map { it.id }.filter {
+            it in liked && (source == null || com.metrolist.music.catalog.Catalog.sourceOf(it) == source)
+        }
         return listOfNotNull(own) + others.distinct()
+    }
+
+    /**
+     * The single liked catalog id that an unlike for [id] should target when [id] itself is absent
+     * from [liked]: returns [id] if it is liked, or the sole matching liked version of the same song
+     * in the same source if exactly one exists. Returns null if none match or multiple versions match
+     * (so callers never delete unrelated versions based on fuzzy metadata).
+     */
+    fun unlikeTargetId(
+        id: String?,
+        title: String,
+        artists: List<String>,
+        durationSec: Int,
+        liked: Set<String> = _liked.value,
+    ): String? {
+        if (id.isNullOrBlank()) return null
+        if (id in liked) return id
+        return likedVersionsOf(id, title, artists, durationSec, liked).singleOrNull()
     }
 
     /** Whether [track] or another version of its song is liked; pass the collected [liked] set from a composable. */
@@ -129,23 +150,45 @@ object SpotifyLikeCache {
      */
     fun reset() {
         synchronized(this) {
+            generation++
             activeLoadJob?.cancel()
             activeLoadJob = null
             libraryLoadedAt = 0L
+            synchronized(known) { known.clear() }
+            recentChoices.clear()
+            notedSongs.clear()
+            songs = com.metrolist.music.catalog.SongKey.Index.EMPTY
+            _likedTracks.value = emptyList()
+            _liked.value = emptySet()
         }
-        synchronized(known) { known.clear() }
-        recentChoices.clear()
-        notedSongs.clear()
-        songs = com.metrolist.music.catalog.SongKey.Index.EMPTY
-        _likedTracks.value = emptyList()
-        _liked.value = emptySet()
         Timber.i("SpotifyLikeCache: main account changed, hearts read again")
+    }
+
+    /** Reset full state only when VK is the main account; otherwise purge stray VK entries only. */
+    fun onVkAccountChanged() {
+        if (Catalog.source == com.metrolist.music.constants.MetadataSource.VK) {
+            reset()
+            return
+        }
+        synchronized(this) {
+            synchronized(known) { known.removeAll { com.metrolist.music.catalog.VkLibraryKey.base(it) != null } }
+            recentChoices.keys.removeIf { com.metrolist.music.catalog.VkLibraryKey.base(it) != null }
+            val removedNoted = notedSongs.keys.removeIf { com.metrolist.music.catalog.VkLibraryKey.base(it) != null }
+            val oldLiked = _liked.value
+            val nextLiked = oldLiked.filterNot { com.metrolist.music.catalog.VkLibraryKey.base(it) != null }.toSet()
+            if (nextLiked.size != oldLiked.size) _liked.value = nextLiked
+            val oldTracks = _likedTracks.value
+            val nextTracks = oldTracks.filterNot { com.metrolist.music.catalog.VkLibraryKey.base(it.id) != null }
+            if (nextTracks.size != oldTracks.size) _likedTracks.value = nextTracks
+            if (removedNoted || nextTracks.size != oldTracks.size) rebuildSongs(nextTracks)
+        }
     }
 
     /**
      * Ensures the liked-state of [spotifyIds] is loaded, querying Spotify only for ids not seen
      * before. Safe to call repeatedly (e.g. from a screen's LaunchedEffect); no-op when nothing new.
      */
+    @Volatile private var generation = 0L
     @Volatile private var libraryLoadedAt = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loadMutex = Mutex()
@@ -173,12 +216,26 @@ object SpotifyLikeCache {
         if (_liked.value.isEmpty()) job.join()
     }
 
+    private fun isCurrentLoad(account: String, gen: Long, vkSession: Long?): Boolean =
+        generation == gen &&
+            Catalog.source?.name == account &&
+            (vkSession == null || vkSession == com.metrolist.music.catalog.VkExclusions.session)
+
     /** The kept list lights the hearts at once, before any request (only while none are shown). */
     private suspend fun seedFromDisk() {
         if (_liked.value.isNotEmpty()) return
         val account = Catalog.source?.name ?: return
-        val kept = com.metrolist.music.catalog.LikedSongsCache.get(account)?.takeIf { it.tracks.isNotEmpty() } ?: return
-        mutex.withLock { if (_liked.value.isEmpty() && Catalog.source?.name == account) publishLocked(kept.tracks) }
+        val gen = generation
+        val vkSession = if (account == "VK") com.metrolist.music.catalog.VkExclusions.session else null
+        val req = com.metrolist.music.catalog.LikedSongsCache.request(account)
+        val kept = com.metrolist.music.catalog.LikedSongsCache.get(req)?.takeIf { it.tracks.isNotEmpty() } ?: return
+        mutex.withLock {
+            synchronized(this) {
+                if (_liked.value.isEmpty() && isCurrentLoad(account, gen, vkSession) && req.current()) {
+                    publishLocked(kept.tracks)
+                }
+            }
+        }
     }
 
     /**
@@ -192,25 +249,37 @@ object SpotifyLikeCache {
     private suspend fun loadInternal() = loadMutex.withLock {
         if (System.currentTimeMillis() - libraryLoadedAt < REFRESH_MS) return
         // Later the hearts already shown are newer than the copy on disk: it only fills an empty set.
-        val account = Catalog.source?.name
+        val account = Catalog.source?.name ?: return
+        val gen = generation
+        val vkSession = if (account == "VK") com.metrolist.music.catalog.VkExclusions.session else null
         seedFromDisk()
         val fresh = runCatching { com.metrolist.music.catalog.LikedSongsSync.refresh() }
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
         if (fresh == null) {
             // Not read now (no network, 429): what is shown stays, asked again in a minute.
-            Timber.w("SpotifyLikeCache: liked songs not read, asked again soon")
-            libraryLoadedAt = System.currentTimeMillis() - REFRESH_MS + RETRY_MS
+            synchronized(this) {
+                if (isCurrentLoad(account, gen, vkSession)) {
+                    Timber.w("SpotifyLikeCache: liked songs not read, asked again soon")
+                    libraryLoadedAt = System.currentTimeMillis() - REFRESH_MS + RETRY_MS
+                }
+            }
             return
         }
         // Switched to another account while reading: this list is the old one's.
-        if (Catalog.source?.name != account) return
-        publish(fresh.tracks)
-        libraryLoadedAt = System.currentTimeMillis()
-        Timber.i("SpotifyLikeCache: %d liked tracks", _liked.value.size)
+        if (!publish(fresh.tracks, account, gen, vkSession)) return
+        Timber.i("SpotifyLikeCache: %d liked tracks (the account counts %d)", _liked.value.size, fresh.total)
     }
 
-    private suspend fun publish(tracks: List<SpotifyTrack>) = mutex.withLock { publishLocked(tracks) }
+    private suspend fun publish(tracks: List<SpotifyTrack>, account: String, gen: Long, vkSession: Long?): Boolean =
+        mutex.withLock {
+            synchronized(this) {
+                if (!isCurrentLoad(account, gen, vkSession)) return@synchronized false
+                publishLocked(tracks)
+                libraryLoadedAt = System.currentTimeMillis()
+                true
+            }
+        }
 
     private fun publishLocked(tracks: List<SpotifyTrack>) {
         val all = tracks.mapNotNullTo(HashSet()) { it.id.takeIf { id -> id.isNotBlank() } }
@@ -218,8 +287,11 @@ object SpotifyLikeCache {
             known.clear()
             known.addAll(all)
         }
-        // The list now has what was noted since the last read.
-        notedSongs.keys.removeAll(all)
+        // The list now has what was noted since the last read, and anything recently unliked must not linger.
+        val now = System.currentTimeMillis()
+        notedSongs.keys.removeAll { id ->
+            id in all || recentChoices[id]?.let { !it.first && now - it.second <= CHOICE_WINS_MS } == true
+        }
         rebuildSongs(tracks)
         // Likes and unlikes just made in the app win over the (lagging) account list.
         _liked.value = withRecentChoices(all)
@@ -230,6 +302,15 @@ object SpotifyLikeCache {
      * The like or unlike made in the app in the last two minutes for [spotifyId], or null: the
      * account's list lags behind it, so a sync that read the list just before must not undo it.
      */
+    fun allowVkSync(released: Set<String>) {
+        recentChoices.entries.removeIf { (id, value) ->
+            !value.first && com.metrolist.music.catalog.VkLibraryKey.base(id)?.let { it in released } == true
+        }
+        if (Catalog.source == com.metrolist.music.constants.MetadataSource.VK) {
+            libraryLoadedAt = 0L
+        }
+    }
+
     fun recentChoice(spotifyId: String): Boolean? {
         val choice = recentChoices[spotifyId] ?: return null
         return choice.first.takeIf { System.currentTimeMillis() - choice.second <= CHOICE_WINS_MS }
@@ -238,15 +319,32 @@ object SpotifyLikeCache {
     /** Optimistically reflect a like/unlike so all observing screens update immediately. */
     fun setLiked(spotifyId: String?, liked: Boolean) {
         if (spotifyId.isNullOrBlank()) return
-        synchronized(known) { known.add(spotifyId) }
-        recentChoices[spotifyId] = liked to System.currentTimeMillis()
-        _liked.value = if (liked) _liked.value + spotifyId else _liked.value - spotifyId
+        setLikedMany(listOf(spotifyId), liked)
+    }
+
+    /**
+     * Optimistically reflect a like/unlike for one or more versions of the same song in a single
+     * state emission so screens never flicker or keep another version lit after an unlike.
+     */
+    @Synchronized
+    fun setLikedMany(spotifyIds: Collection<String>, liked: Boolean) {
+        val clean = spotifyIds.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        synchronized(known) { known.addAll(clean) }
+        clean.forEach { id ->
+            recentChoices[id] = liked to now
+            if (!liked) notedSongs.remove(id)
+        }
+        val current = _liked.value
+        _liked.value = if (liked) current + clean else current - clean.toSet()
     }
 
     /** Seed a batch of ids as liked without a network call (e.g. the Liked Songs list). */
+    @Synchronized
     fun markLiked(spotifyIds: Collection<String>) {
         val current = _liked.value
-        val clean = spotifyIds.filter { it.isNotBlank() && it !in current }
+        val clean = spotifyIds.filter { it.isNotBlank() && it !in current && recentChoice(it) != false }
         if (clean.isEmpty()) return
         synchronized(known) { known.addAll(clean) }
         _liked.value = current + clean

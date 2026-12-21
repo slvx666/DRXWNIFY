@@ -7,6 +7,7 @@ package com.metrolist.music.portrait
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,12 +32,20 @@ import java.util.concurrent.TimeUnit
  */
 object Genres {
     /** Last.fm API key of the Drxwnify application (public by nature: it is in every APK). */
-    internal const val LASTFM_KEY = "710106bd28502d7d62fb5493c67033f9"
+    /**
+     * The Last.fm key for genre tags, genre playlists and the home page's genre rows: the build's own
+     * key (local.properties / CI secret) when it has one. The key written here answers 403 since
+     * December 2026 (every genre list failed: "подборка жанров не работает"), so it is only the last resort.
+     */
+    internal val LASTFM_KEY: String
+        get() = com.metrolist.music.BuildConfig.LASTFM_API_KEY.takeIf { it.isNotBlank() } ?: OLD_LASTFM_KEY
+
+    private const val OLD_LASTFM_KEY = "710106bd28502d7d62fb5493c67033f9"
     private const val TTL_MS = 30L * 24 * 60 * 60_000
-    private const val MISS_TTL_MS = 7L * 24 * 60 * 60_000
+    private const val MISS_TTL_MS = 30L * 60_000
     private const val MAX_TAGS = 5
 
-    private class Entry(val genres: List<String>, val at: Long)
+    private class Entry(val genres: List<String>, val at: Long, val provisional: Boolean = false)
 
     private val cache = ConcurrentHashMap<String, Entry>()
     private val _version = MutableStateFlow(0)
@@ -45,6 +54,7 @@ object Genres {
     val version: StateFlow<Int> = _version
 
     private val fetchMutex = Mutex()
+    private val checkedArtists = ConcurrentHashMap<String, Long>()
     private var file: File? = null
     private var lastMusicBrainzAt = 0L
 
@@ -64,7 +74,8 @@ object Genres {
             o.keys().forEach { key ->
                 val e = o.getJSONObject(key)
                 val list = e.optJSONArray("g")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
-                cache[key] = Entry(list, e.optLong("t"))
+                // Retain previously useful tags offline, revalidate pre-fix matches on first use.
+                cache[key] = Entry(list, if (e.optInt("v") == 3) e.optLong("t") else 0L, e.optBoolean("p"))
             }
         }.onFailure { Timber.w(it, "Genres: cache unreadable") }
     }
@@ -74,37 +85,72 @@ object Genres {
     /** What is known now, without the network (empty when not looked up yet or none found). */
     fun cached(artist: String): List<String> = cache[keyOf(artist)]?.genres.orEmpty()
 
-    /** Genres of [artist], looked up when not known or too old. */
-    suspend fun of(artist: String): List<String> {
-        ensure(listOf(artist))
-        return cached(artist)
+    /** A visible profile must not wait behind the entire home/portrait artist batch. */
+    suspend fun of(artist: String): List<String> = withContext(Dispatchers.IO) {
+        if (artist.isBlank()) return@withContext emptyList()
+        val key = keyOf(artist)
+        if (System.currentTimeMillis() - (checkedArtists[key] ?: 0L) >= MISS_TTL_MS) {
+            val last = runCatching { fromLastFm(artist) }.getOrNull().orEmpty()
+            val tags = if (last.size >= 2) last else runCatching { BandcampGenres.artist(artist) }.getOrNull()
+            if (!tags.isNullOrEmpty()) {
+                fetchMutex.withLock {
+                    val old = cache[key]?.genres.orEmpty()
+                    val merged = specificGenres(if (tags.size >= 2) tags else tags + old.filterNot { isBroadGenre(it) })
+                    cache[key] = Entry(merged, System.currentTimeMillis())
+                    if (old != merged) _version.value++
+                    save()
+                }
+            }
+            if (tags != null) checkedArtists[key] = System.currentTimeMillis()
+        }
+        resolve(artist.trim(), visible = true)
+        cached(artist)
     }
 
-    /** Looks up every artist of [artists] that isn't known yet (one at a time: the services limit the rate). */
     suspend fun ensure(artists: Collection<String>) = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val missing = artists.map { it.trim() }.filter { it.isNotBlank() }.distinctBy(::keyOf).filter { name ->
-            val e = cache[keyOf(name)]
-            e == null || now - e.at > (if (e.genres.isEmpty()) MISS_TTL_MS else TTL_MS)
+        for (name in artists.map { it.trim() }.filter { it.isNotBlank() }.distinctBy(::keyOf)) {
+            resolve(name, visible = false)
         }
-        if (missing.isEmpty()) return@withContext
+    }
+
+    private fun Entry.fresh(visible: Boolean): Boolean {
+        if (visible && genres.isEmpty()) return false
+        return System.currentTimeMillis() - at < if (genres.isEmpty() || provisional) MISS_TTL_MS else TTL_MS
+    }
+
+    private suspend fun resolve(name: String, visible: Boolean) {
+        val key = keyOf(name)
+        if (cache[key]?.fresh(visible) == true) return
         fetchMutex.withLock {
-            var changed = false
-            for (name in missing) {
-                val e = cache[keyOf(name)]
-                if (e != null && System.currentTimeMillis() - e.at < (if (e.genres.isEmpty()) MISS_TTL_MS else TTL_MS)) continue
-                val lastFm = runCatching { fromLastFm(name) }.getOrNull()
-                val musicBrainz = if (lastFm.isNullOrEmpty()) runCatching { fromMusicBrainz(name) }.getOrNull() else null
-                // Neither answered (no network): not remembered as "no genres", asked again later.
-                if (lastFm == null && musicBrainz == null) continue
-                val found = lastFm?.takeIf { it.isNotEmpty() } ?: musicBrainz.orEmpty()
-                cache[keyOf(name)] = Entry(found, System.currentTimeMillis())
-                changed = true
-            }
-            if (changed) {
-                save()
-                _version.value++
-            }
+            val previous = cache[key]
+            if (previous?.fresh(visible) == true) return
+            val last = runCatching { fromLastFm(name) }.getOrNull()
+            val detailed = last?.takeIf { it.isNotEmpty() } ?: try {
+                fromMusicBrainz(name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { null }
+            val fallback = if (visible && detailed.isNullOrEmpty() && (previous?.genres.isNullOrEmpty() || previous?.provisional == true || detailed != null)) {
+                runCatching { appleArtistGenres(name) }.getOrNull()
+            } else null
+            val tags = detailed?.takeIf { it.isNotEmpty() } ?: fallback?.takeIf { it.isNotEmpty() }
+                ?: previous?.genres.orEmpty()
+            if (tags.isEmpty() && detailed == null) return
+            cache[key] = Entry(tags, System.currentTimeMillis(), detailed.isNullOrEmpty())
+            if (tags != previous?.genres) _version.value++
+            save()
+        }
+    }
+
+    // Last.fm reports missing Pro access for the entire key, not individual artists.
+    @Volatile private var unavailableUntil = 0L
+
+    private fun tagResponse(url: okhttp3.HttpUrl): JSONObject? {
+        if (System.currentTimeMillis() < unavailableUntil) return null
+        return client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            val root = JSONObject(r.body?.string() ?: return null)
+            if (root.optInt("error") == 33) unavailableUntil = System.currentTimeMillis() + MISS_TTL_MS
+            root.takeIf { r.isSuccessful && !it.has("error") }
         }
     }
 
@@ -112,15 +158,12 @@ object Genres {
         val url = "https://ws.audioscrobbler.com/2.0/".toHttpUrl().newBuilder()
             .addQueryParameter("method", "artist.gettoptags")
             .addQueryParameter("artist", artist)
-            .addQueryParameter("autocorrect", "1")
+            .addQueryParameter("autocorrect", "0")
             .addQueryParameter("api_key", LASTFM_KEY)
             .addQueryParameter("format", "json")
             .build()
-        val body = client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            if (!r.isSuccessful) return null
-            r.body?.string()
-        } ?: return null
-        val tags = JSONObject(body).optJSONObject("toptags")?.optJSONArray("tag") ?: return emptyList()
+        val root = tagResponse(url) ?: return null
+        val tags = root.optJSONObject("toptags")?.optJSONArray("tag") ?: return emptyList()
         return pick((0 until tags.length()).mapNotNull { i ->
             tags.optJSONObject(i)?.let { it.optString("name") to it.optInt("count") }
         }, artist, minCount = 8)
@@ -132,13 +175,133 @@ object Genres {
      * Genres of an album: its own Last.fm tags (a band's albums can be far apart — a metal band's
      * acoustic record), else the artist's. Kept in memory for the session; the artist's on disk.
      */
-    suspend fun ofAlbum(artist: String, album: String): List<String> = withContext(Dispatchers.IO) {
-        val key = keyOf(artist) + "|" + album.trim().lowercase()
+    suspend fun ofAlbum(artist: String, album: String, year: String? = null, artistId: String? = null): List<String> = withContext(Dispatchers.IO) {
+        val key = keyOf(artist) + "|" + album.trim().lowercase() + "|" + year.orEmpty() + "|" + artistId.orEmpty()
         albumCache[key]?.takeIf { System.currentTimeMillis() - it.at < TTL_MS }?.let { return@withContext it.genres }
-        val own = runCatching { albumFromLastFm(artist, album) }.getOrNull()
-        val genres = own?.takeIf { it.size >= 2 } ?: (own.orEmpty() + of(artist)).distinct().take(MAX_TAGS)
-        if (own != null) albumCache[key] = Entry(genres, System.currentTimeMillis())
+        val last = runCatching { albumFromLastFm(artist, album) }.getOrNull().orEmpty()
+        val own = if (last.size >= 2) last else {
+            val extra = runCatching { BandcampGenres.album(artist, album) }.getOrNull().orEmpty()
+            val more = if ((last + extra).distinct().size < 2)
+                runCatching { ReleaseGenres.album(artist, album, year) }.getOrNull().orEmpty()
+            else emptyList()
+            specificGenres(last + extra + more)
+        }
+        val inherited = if (own.size < 2) confirmedProfile(artist, artistId).ifEmpty { of(artist) } else emptyList()
+        var genres = albumTags(own, inherited)
+        if (own.size >= 2) albumCache[key] = Entry(genres, System.currentTimeMillis())
+        // A specific store tag helps when no listener tags exist. A broad category never replaces them.
+        if (own.isEmpty() && (genres.isEmpty() || cache[keyOf(artist)]?.provisional == true)) {
+            val store = runCatching { appleAlbumGenre(artist, album) }.getOrNull()
+            if (store != null && (!isBroadGenre(store) || genres.isEmpty())) genres = listOf(store)
+        }
+        if (genres.none { !isBroadGenre(it) } && !artistId.isNullOrBlank()) {
+            val confirmed = confirmedProfile(artist, artistId)
+            if (confirmed.isNotEmpty()) return@withContext confirmed
+            val releases = com.metrolist.music.catalog.Catalog.latestReleases(artistId).getOrNull()
+                .orEmpty().map { it.name }.filterNot { it.equals(album, true) }
+            val profile = profileTags(artist, releases, artistId)
+            if (profile.any { !isBroadGenre(it) } || genres.isEmpty()) return@withContext profile
+        }
         genres
+    }
+
+    private fun confirmedProfile(name: String, id: String?): List<String> {
+        if (id.isNullOrBlank()) return emptyList()
+        return cache["profile|$id|"+keyOf(name)]?.takeIf { it.fresh(true) }?.genres.orEmpty()
+    }
+
+    suspend fun profileTags(artist: String, releases: List<String>, id: String? = null): List<String> = withContext(Dispatchers.IO) {
+        confirmedProfile(artist, id).takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        val current = of(artist)
+        if (releases.isEmpty() || current.count { !isBroadGenre(it) } >= 2) return@withContext current
+        val names = releases.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val core = if (current.isEmpty() || current.all(::isBroadGenre))
+            runCatching { ReleaseGenres.artist(artist, names) }.getOrNull().orEmpty() else emptyList()
+        val verified = core.ifEmpty {
+            // Search by exact release, not the most popular artist with the same spelling.
+            val albumTags = names.take(2).map { title ->
+                runCatching { BandcampGenres.album(artist, title) }.getOrNull().orEmpty()
+            }
+            val ranked = albumTags.flatten().groupingBy { it }.eachCount().entries
+                .sortedByDescending { it.value }.map { it.key }
+            ranked.ifEmpty { runCatching { appleArtistGenres(artist, names) }.getOrNull().orEmpty() }
+                .ifEmpty {
+                    if (current.isNotEmpty()) emptyList() else names.take(2).mapNotNull { title ->
+                        runCatching { appleAlbumGenre(artist, title) }.getOrNull()
+                    }.distinct()
+                }
+        }
+        if (verified.isEmpty()) return@withContext current
+        val result = specificGenres(verified + current)
+        if (!id.isNullOrBlank()) fetchMutex.withLock {
+            cache["profile|$id|"+keyOf(artist)] = Entry(result, System.currentTimeMillis())
+            save()
+        }
+        result
+    }
+
+    private fun appleArtistGenres(artist: String, known: List<String> = emptyList()): List<String>? {
+        val url = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
+            .addQueryParameter("term", artist)
+            .addQueryParameter("entity", "musicArtist")
+            .addQueryParameter("limit", "20")
+            .build()
+        return client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val rows = JSONObject(response.body?.string() ?: return null).optJSONArray("results") ?: return null
+            val exact = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+                .filter { it.optString("artistName").trim().equals(artist, true) }
+                .filter { it.optString("primaryGenreName").isNotBlank() }
+            if (known.isNotEmpty()) {
+                val matches = exact.distinctBy { it.optLong("artistId") }.take(3).mapNotNull { candidate ->
+                    val id = candidate.optLong("artistId").takeIf { it > 0 } ?: return@mapNotNull null
+                    val records = appleRecords(id)
+                    val overlap = matchingReleases(known, records.map { it.optString("collectionName") })
+                    if (overlap < 2) return@mapNotNull null
+                    val tags = records.mapNotNull { storeGenre(it.optString("primaryGenreName")) }
+                    recurringGenres(storeGenre(candidate.optString("primaryGenreName")), tags)
+                }
+                return matches.singleOrNull()
+            }
+            val match = exact.singleOrNull() ?: return null
+            val main = storeGenre(match.optString("primaryGenreName"))
+            val id = match.optLong("artistId")
+            val releases = if (id > 0) runCatching { appleRecords(id).mapNotNull { storeGenre(it.optString("primaryGenreName")) } }.getOrNull() else null
+            recurringGenres(main, releases.orEmpty())
+        }
+    }
+
+    private fun appleRecords(id: Long): List<JSONObject> {
+        val url = "https://itunes.apple.com/lookup?id=$id&entity=album&limit=50"
+        return client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            val rows = JSONObject(response.body?.string() ?: return emptyList()).optJSONArray("results")
+                ?: return emptyList()
+            (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+                .filter { it.optLong("artistId") == id && it.optString("wrapperType") == "collection" }
+                .distinctBy { it.optLong("collectionId") }
+        }
+    }
+
+    private fun appleAlbumGenre(artist: String, album: String): String? =
+        appleRelease(artist, album, "album") ?: appleRelease(artist, album, "song")
+
+    private fun appleRelease(artist: String, album: String, entity: String): String? {
+        val url = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
+            .addQueryParameter("term", "$artist $album")
+            .addQueryParameter("entity", entity)
+            .addQueryParameter("limit", "20")
+            .build()
+        return client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val rows = JSONObject(response.body?.string() ?: return null).optJSONArray("results") ?: return null
+            (0 until rows.length()).firstNotNullOfOrNull { i ->
+                val row = rows.optJSONObject(i) ?: return@firstNotNullOfOrNull null
+                if (sameRelease(artist, album, row.optString("artistName"), row.optString("collectionName"))) {
+                    storeGenre(row.optString("primaryGenreName"))
+                } else null
+            }
+        }
     }
 
     private fun albumFromLastFm(artist: String, album: String): List<String>? {
@@ -146,17 +309,11 @@ object Genres {
             .addQueryParameter("method", "album.gettoptags")
             .addQueryParameter("artist", artist)
             .addQueryParameter("album", album.substringBefore(" (").substringBefore(" [").trim())
-            .addQueryParameter("autocorrect", "1")
+            .addQueryParameter("autocorrect", "0")
             .addQueryParameter("api_key", LASTFM_KEY)
             .addQueryParameter("format", "json")
             .build()
-        val body = client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            if (!r.isSuccessful) return null
-            r.body?.string()
-        } ?: return null
-        val root = JSONObject(body)
-        // An album Last.fm doesn't know: an error object, not "no tags".
-        if (root.has("error")) return emptyList()
+        val root = tagResponse(url) ?: return null
         val tags = root.optJSONObject("toptags")?.optJSONArray("tag") ?: return emptyList()
         return pick((0 until tags.length()).mapNotNull { i ->
             tags.optJSONObject(i)?.let { it.optString("name") to it.optInt("count") }
@@ -173,7 +330,7 @@ object Genres {
         lastMusicBrainzAt = System.currentTimeMillis()
         val url = "https://musicbrainz.org/ws/2/artist/".toHttpUrl().newBuilder()
             .addQueryParameter("query", "artist:\"${artist.replace("\"", "")}\"")
-            .addQueryParameter("limit", "1")
+            .addQueryParameter("limit", "5")
             .addQueryParameter("fmt", "json")
             .build()
         val request = Request.Builder().url(url)
@@ -183,8 +340,10 @@ object Genres {
             if (!r.isSuccessful) return null
             r.body?.string()
         } ?: return null
-        val first = JSONObject(body).optJSONArray("artists")?.optJSONObject(0) ?: return emptyList()
-        if (first.optInt("score") < 90) return emptyList()
+        val rows = JSONObject(body).optJSONArray("artists") ?: return null
+        val first = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+            .filter { it.optInt("score") >= 90 && it.optString("name").trim().equals(artist, true) }
+            .singleOrNull() ?: return emptyList()
         val tags = first.optJSONArray("tags") ?: JSONArray()
         return pick((0 until tags.length()).mapNotNull { i ->
             tags.optJSONObject(i)?.let { it.optString("name") to it.optInt("count") }
@@ -199,6 +358,7 @@ object Genres {
             .sortedByDescending { it.second }
             .mapNotNull { (name, _) -> normalize(name, own) }
             .distinct()
+            .sortedBy { isBroadGenre(it) }
             .take(MAX_TAGS)
     }
 
@@ -231,13 +391,13 @@ object Genres {
     private val ALIASES = mapOf(
         "hip hop" to "hip-hop", "hiphop" to "hip-hop", "rnb" to "r&b", "rhythm and blues" to "r&b",
         "drum n bass" to "drum and bass", "drum & bass" to "drum and bass", "dnb" to "drum and bass",
-        "drum'n'bass" to "drum and bass", "lofi" to "lo-fi", "lo fi" to "lo-fi", "electronica" to "electronic",
-        "post rock" to "post-rock", "post punk" to "post-punk", "post metal" to "post-metal",
+        "drum'n'bass" to "drum and bass", "lofi" to "lo-fi", "lo fi" to "lo-fi", "electronica" to "electronic", "electronic music" to "electronic",
+        "post black metal" to "post-black metal", "post rock" to "post-rock", "post punk" to "post-punk", "post metal" to "post-metal",
         "post hardcore" to "post-hardcore", "trip hop" to "trip-hop", "nu-metal" to "nu metal",
-        "alt rock" to "alternative rock", "alternative" to "alternative rock", "dream-pop" to "dream pop",
+        "alt rock" to "alternative rock", "dream-pop" to "dream pop",
         "synth pop" to "synthpop", "synth-pop" to "synthpop", "edm" to "electronic dance",
         "black-metal" to "black metal", "death-metal" to "death metal", "witchhouse" to "witch house",
-        "shoegazer" to "shoegaze", "blackgaze" to "blackgaze", "rap" to "hip-hop",
+        "shoegazer" to "shoegaze", "blackgaze" to "blackgaze",
     )
 
     private val UPPER = setOf("idm", "ebm", "edm", "r&b", "uk", "dnb", "vgm", "8-bit")
@@ -274,7 +434,7 @@ object Genres {
         val f = file ?: return
         runCatching {
             val o = JSONObject()
-            cache.forEach { (k, e) -> o.put(k, JSONObject().put("g", JSONArray(e.genres)).put("t", e.at)) }
+            cache.forEach { (k, e) -> o.put(k, JSONObject().put("g", JSONArray(e.genres)).put("t", e.at).put("v", 3).put("p", e.provisional)) }
             f.writeText(o.toString())
         }
     }

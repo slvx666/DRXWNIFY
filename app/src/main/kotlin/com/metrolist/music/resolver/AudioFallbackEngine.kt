@@ -214,7 +214,11 @@ object AudioFallbackEngine {
 
     private fun ProviderMatch.usableFor(query: AudioQuery, exclude: Set<AudioProviderId>) =
         provider !in exclude && trackId !in query.excludedTrackIds && ResolverPreferences.isEnabled(provider) &&
-            failedUploads.get(trackId)?.let { System.currentTimeMillis() - it > FAILED_UPLOAD_MS } != false
+            providers[provider]?.isReady() == true &&
+            failedUploads.get(trackId)?.let { System.currentTimeMillis() - it > FAILED_UPLOAD_MS } != false &&
+            (confidence >= ParallelAudioResolver.MANUAL_CONFIDENCE || query.durationMs <= 0 ||
+                durationMs == null || durationMs <= 0 ||
+                kotlin.math.abs(durationMs - query.durationMs) <= (query.durationMs / 20).coerceIn(8_000L, 15_000L))
 
     /** Uploads that broke off during a download, and when: set aside for [FAILED_UPLOAD_MS]. */
     private val failedUploads = LruCache<String, Long>(256)
@@ -243,7 +247,8 @@ object AudioFallbackEngine {
     ): ProviderMatch? =
         withContext(Dispatchers.IO) {
             val key = query.cacheKey
-            val missKey = "$key|${exclude.sorted()}|${query.excludedTrackIds.sorted()}|${ResolverPreferences.order}"
+            val active = activeProviders(exclude)
+            val missKey = "$key|${exclude.sorted()}|${query.excludedTrackIds.sorted()}|${active.map { it.id }}"
 
             if (!forceRace) memory.get(key)?.takeIf { it.usableFor(query, exclude) }?.let { return@withContext it }
 
@@ -258,7 +263,7 @@ object AudioFallbackEngine {
             }
             // A source track names its own upload (see SourceSearch.directMatch): no race for it.
             SourceSearch.directMatch(query)
-                ?.takeIf { it.provider !in exclude && it.trackId !in query.excludedTrackIds }
+                ?.takeIf { it.usableFor(query, exclude) }
                 ?.let { direct ->
                     memory.put(key, direct)
                     return@withContext direct
@@ -281,7 +286,6 @@ object AudioFallbackEngine {
                 return@withContext null
             }
 
-            val active = activeProviders(exclude)
             if (active.isEmpty()) {
                 AudioDiagnostics.warn("no enabled/ready audio source for ${query.label()} (excluded=$exclude)")
                 return@withContext null
@@ -291,6 +295,7 @@ object AudioFallbackEngine {
             // searches, each answered by hundreds of peers.
             val (lastResort, regular) = active.partition { it.id == AudioProviderId.SOULSEEK }
             var regularOutcome = racer.resolve(query, regular, ResolverPreferences.order)
+            val definitive = regularOutcome.definitiveMisses.toMutableSet()
             // Found nowhere under the first artist: once more under each of the next credited ones.
             // A collective's track listed under one member is uploaded under the collective
             // ("NEEDLEGUTS, Hxlx, NECROSOCIETY – Maniac" is "NECROSOCIETY – MANIAC W/ …"). Only for
@@ -298,6 +303,7 @@ object AudioFallbackEngine {
             if (regularOutcome.winner == null && regular.isNotEmpty()) {
                 for (other in query.artists.drop(1).filter { it.isNotBlank() }.take(MAX_OTHER_ARTISTS)) {
                     val again = racer.resolve(query.copy(artists = listOf(other) + (query.artists - other)), regular, ResolverPreferences.order)
+                    definitive.retainAll(again.definitiveMisses)
                     if (again.winner != null) {
                         AudioDiagnostics.info("found under another credited artist: '$other' for ${query.label()}")
                         regularOutcome = again
@@ -324,14 +330,15 @@ object AudioFallbackEngine {
                 // "Not found" only when every source really searched and came back empty. A timeout,
                 // a VK flood-control pause or a dropped request is no answer: such a track was marked
                 // "not found in sources" in a batch and never looked for again.
-                val everyoneAnswered = regular.all { it.id in regularOutcome.definitiveMisses }
+                if (outcome !== regularOutcome) definitive.addAll(outcome.definitiveMisses)
+                val everyoneAnswered = active.all { it.id in definitive }
                 if (everyoneAnswered && networkLooksUp()) {
-                    misses.put(missKey, System.currentTimeMillis())
+                    if (query.excludedTrackIds.isEmpty()) misses.put(missKey, System.currentTimeMillis())
                     unanswered.remove(key)
                 } else {
                     unanswered.put(key, System.currentTimeMillis())
-                    val silent = regular.map { it.id } - regularOutcome.definitiveMisses
-                    AudioDiagnostics.warn("no answer from $silent — ${query.label()} will be searched again")
+                    val silent = active.map { it.id } - definitive
+                    AudioDiagnostics.warn("no playable match (unanswered=$silent, excluded uploads=${query.excludedTrackIds.size}) — ${query.label()} will be searched again")
                 }
                 // A stored alternate is better than nothing when the live race found no match
                 // (e.g. a provider is temporarily down).
@@ -449,24 +456,8 @@ object AudioFallbackEngine {
         val query = queryFor(mediaId, dbSong) ?: return@withContext false
         if (storedCandidates(query).any { it.confidence >= ParallelAudioResolver.MANUAL_CONFIDENCE }) return@withContext false
         val current = currentChoice(mediaId, dbSong)
-        // A better version already found while it played (the green arrow): that one, without asking again.
-        val known = query.catalogId?.let { cid -> SourceUpgrades.available.value[cid]?.let { cid to it } }
-        known?.let { (cid, up) ->
-            val same = current != null && up.match.provider == current.provider && up.match.trackId == current.trackId
-            if (!same) {
-                memory.put(query.cacheKey, up.match)
-                remember(query, listOfNotNull(up.match, current), up.match)
-                SourceUpgrades.clear(cid)
-                AudioDiagnostics.info("download ${query.label()}: the better version found before, ${up.match.provider} ~${up.kbps} kbps")
-                return@withContext true
-            }
-        }
-        // Only a MEASURED 256+ counts as good enough: VK's "320" is what VK usually gives, and its
-        // files turned out anywhere from 128 to 320 kbps.
-        if (current != null && current.confidence >= ParallelAudioResolver.STRONG_MATCH &&
-            (knownBitrate(current.provider, current.trackId) ?: 0) >= ParallelAudioResolver.QUALITY_TARGET_KBPS
-        ) return@withContext false
-        val providers = activeProviders(setOf(AudioProviderId.SOULSEEK))
+        val upgrade = query.catalogId?.let { SourceUpgrades.available.value[it]?.match }
+        val providers = activeProviders()
         if (providers.isEmpty()) return@withContext false
         val outcome = thoroughRacer.resolve(query, providers, ResolverPreferences.order)
         // VK's other uploads of the same track too: they differ in bitrate (128 to 320 kbps).
@@ -474,10 +465,10 @@ object AudioFallbackEngine {
             ?.takeIf { it.isReady() }
             ?.let { vk -> runCatching { vk.uploads(query, 5) }.getOrDefault(emptyList()) }
             .orEmpty()
-        val usable = (outcome.matches + vkUploads).distinctBy { it.provider to it.trackId }.filter { it.usableFor(query, emptySet()) }
+        val usable = (outcome.matches + vkUploads + listOfNotNull(upgrade, current)).distinctBy { it.provider to it.trackId }.filter { it.usableFor(query, emptySet()) }
         val top = usable.maxOfOrNull { it.confidence } ?: return@withContext false
         // The exact versions get their real bitrate read (the start of the audio) before one is chosen.
-        val exact = usable.filter { it.confidence >= top - ParallelAudioResolver.AUTO_CONFIDENCE_MARGIN }.take(6)
+        val exact = usable.filter { it.confidence >= top - ParallelAudioResolver.AUTO_CONFIDENCE_MARGIN }
         // Side by side: one after another, six versions took longer than the download waits, and the
         // download went ahead with the old 128 kbps choice.
         kotlinx.coroutines.coroutineScope {
@@ -491,7 +482,7 @@ object AudioFallbackEngine {
         if (current != null && best.provider == current.provider && best.trackId == current.trackId) return@withContext false
         val better = current == null ||
             (current.confidence < ParallelAudioResolver.STRONG_MATCH && best.confidence >= ParallelAudioResolver.STRONG_MATCH) ||
-            (effectiveKbps(best) >= effectiveKbps(current) + MIN_UPGRADE_KBPS &&
+            (effectiveKbps(best) > effectiveKbps(current) &&
                 best.confidence >= current.confidence - ParallelAudioResolver.AUTO_CONFIDENCE_MARGIN)
         if (!better) return@withContext false
         memory.put(query.cacheKey, best)
@@ -821,6 +812,8 @@ object AudioFallbackEngine {
     }
 
     private const val VERSION_MEASURE_TIMEOUT_MS = 25_000L
+    /** How long a source may take to hand over a playable stream before the next one is asked. */
+    private const val STREAM_TIMEOUT_MS = 7_000L
     private const val MEASURE_BYTES = 600_000
 
     private suspend fun youtubeVersions(query: AudioQuery): List<VersionCandidate> {
@@ -1078,6 +1071,7 @@ object AudioFallbackEngine {
         val query = base.copy(excludedTrackIds = base.excludedTrackIds + excludedTrackIds)
         val tried = failed.toMutableSet()
         val badTracks = query.excludedTrackIds.toMutableSet()
+        var streamUnavailable = false
 
         // Quality mode: what was chosen before it existed is compared with every source once.
         val catalogId = query.catalogId
@@ -1108,10 +1102,12 @@ object AudioFallbackEngine {
                 AudioDiagnostics.clearProblems(mediaId)
                 return@withContext plan
             }
+            streamUnavailable = true
             badTracks += match.trackId
-            // A hand-picked version stays picked: a source that is down now (VK without a session,
-            // a blip) must not erase the user's choice — it used to, so the version "didn't change".
-            if (manual) manualPinFailures.tryEmit(mediaId to match.provider) else forget(query, match)
+            // A source failing now does not prove that its saved match is wrong. Exclude it for this
+            // attempt, but keep the saved match for when the source or connection recovers.
+            if (manual) manualPinFailures.tryEmit(mediaId to match.provider)
+            forgetMemory(query, match)
         }
 
         // Then races, each time without what already failed.
@@ -1130,8 +1126,12 @@ object AudioFallbackEngine {
                 )
                 AudioDiagnostics.recordFailure(
                     mediaId,
-                    if (activeProviders().isEmpty()) AudioDiagnostics.FailureKind.ALL_SOURCES_DISABLED
-                    else AudioDiagnostics.FailureKind.NOT_FOUND,
+                    when {
+                        activeProviders().isEmpty() -> AudioDiagnostics.FailureKind.ALL_SOURCES_DISABLED
+                        streamUnavailable || sourcesDidNotAnswer(query) || AudioDiagnostics.problemsFor(mediaId)?.youtubeUnreachable == true ->
+                            AudioDiagnostics.FailureKind.TEMPORARILY_UNAVAILABLE
+                        else -> AudioDiagnostics.FailureKind.NOT_FOUND
+                    },
                 )
                 return@withContext null
             }
@@ -1140,9 +1140,9 @@ object AudioFallbackEngine {
                 AudioDiagnostics.clearProblems(mediaId)
                 return@withContext plan
             }
+            streamUnavailable = true
             badTracks += match.trackId
-            if (match.confidence < ParallelAudioResolver.MANUAL_CONFIDENCE) forget(query, match)
-            else memory.remove(query.cacheKey)
+            forgetMemory(query, match)
             // A provider whose best match can't stream is unlikely to have a third playable upload.
             // The second is worth it: VK's first upload may sit on a server this network can't
             // reach while another upload of the same track is on one it can.
@@ -1150,6 +1150,7 @@ object AudioFallbackEngine {
                 tried += match.provider
             }
         }
+        if (streamUnavailable) AudioDiagnostics.recordFailure(mediaId, AudioDiagnostics.FailureKind.TEMPORARILY_UNAVAILABLE)
         null
     }
 
@@ -1157,9 +1158,25 @@ object AudioFallbackEngine {
         if (match.provider == AudioProviderId.YOUTUBE) return StreamPlan.YouTube(match.trackId)
         val provider = providers[match.provider] ?: return null
         if (!provider.isReady()) return null
-        val stream = runCatching { provider.stream(query, match) }
-            .onFailure { AudioDiagnostics.warn("stream ${match.provider} ✘ ${query.label()}: ${com.metrolist.music.resolver.AudioDiagnostics.explain(it)}") }
+        // A source that takes long to hand over its stream holds the silence: 18 s once before the
+        // next source (already found) played (2026-12-08). Soulseek alone needs its peer's time.
+        val limit = if (match.provider == AudioProviderId.SOULSEEK) Long.MAX_VALUE else STREAM_TIMEOUT_MS
+        var timedOut = false
+        val stream = runCatching {
+            // Wrapped: a source answering "no stream" (null) is not a timeout.
+            val answered = kotlinx.coroutines.withTimeoutOrNull(limit) { listOf(provider.stream(query, match)) }
+            if (answered == null) timedOut = true
+            answered?.firstOrNull()
+        }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                AudioDiagnostics.warn("stream ${match.provider} ✘ ${query.label()}: ${com.metrolist.music.resolver.AudioDiagnostics.explain(it)}")
+            }
             .getOrNull()
+        if (stream == null && timedOut) {
+            AudioDiagnostics.warn("stream ${match.provider} ✘ ${query.label()}: no stream in ${STREAM_TIMEOUT_MS / 1000} s — the next source")
+            return null
+        }
         if (stream == null) {
             AudioDiagnostics.warn("stream ${match.provider} ✘ ${query.label()} (track ${match.trackId}): no playable stream")
             return null
@@ -1168,10 +1185,15 @@ object AudioFallbackEngine {
         return StreamPlan.Direct(match.provider, match.trackId, stream)
     }
 
-    /** Drops a provider match that no longer yields a stream, so it isn't retried first next time. */
-    private fun forget(query: AudioQuery, match: ProviderMatch) {
+    /** Drop a failed in-memory choice; the persisted match can work again after an outage. */
+    private fun forgetMemory(query: AudioQuery, match: ProviderMatch) {
         val key = query.cacheKey
-        memory.get(key)?.takeIf { it.trackId == match.trackId }?.let { memory.remove(key) }
+        memory.get(key)?.takeIf { it.provider == match.provider && it.trackId == match.trackId }?.let { memory.remove(key) }
+    }
+
+    /** A download proved this copy broken; forget the persisted match as well. */
+    private fun forget(query: AudioQuery, match: ProviderMatch) {
+        forgetMemory(query, match)
         val catalogId = query.catalogId ?: return
         scope.launch { runCatching { database.deleteAudioFallbackMatch(catalogId, match.provider.name) } }
     }

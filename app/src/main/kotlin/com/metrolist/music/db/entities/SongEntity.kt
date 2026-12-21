@@ -84,6 +84,11 @@ data class SongEntity(
             // The listener's own heart (only their actions call this): its time goes to the journal
             // the month's "top by likes" is counted from.
             com.metrolist.music.catalog.LikeJournal.record(id, it.liked)
+            // Whose like it is: the main account's of this moment, or the app's own without one.
+            if (it.liked || com.metrolist.music.catalog.LikeOwners.ownerOf(id, null) == "VK") {
+                com.metrolist.music.catalog.VkExclusions.onHeart(id, it.liked, title)
+            }
+            com.metrolist.music.catalog.LikeOwners.onHeart(id, it.liked)
             CoroutineScope(Dispatchers.IO).launch {
                 YouTube.likeVideo(id, !liked)
             }

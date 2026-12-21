@@ -292,8 +292,15 @@ fun SpotifyLikedSongsScreen(
                         style = MaterialTheme.typography.headlineSmall,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                    val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs.toLong() } }
                     Text(
-                        text = pluralStringResource(R.plurals.n_song, total, total),
+                        text = buildString {
+                            append(pluralStringResource(R.plurals.n_song, total, total))
+                            if (totalDurationMs > 0 && tracks.size >= total) {
+                                append(" • ")
+                                append(makeTimeString(totalDurationMs))
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -634,19 +641,6 @@ fun SpotifyLikedSongsScreen(
                         issueText?.let { "⚠ $it" },
                     ),
                     isActive = isActive,
-                    badges = {
-                        // Filled heart BEFORE the artist name (every track here is liked on Spotify).
-                        // Tapping it unlikes on Spotify and drops the row.
-                        Icon(
-                            painterResource(R.drawable.favorite),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .padding(end = 2.dp)
-                                .clickable { viewModel.unlike(track) },
-                        )
-                    },
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             // Downloaded badge on the right.
@@ -673,6 +667,7 @@ fun SpotifyLikedSongsScreen(
                                     selection.toggle(track.id)
                                     return@combinedClickable
                                 }
+                                if (com.metrolist.music.playback.BlockedTracks.isBlocked(track.id)) return@combinedClickable
                                 // A search plays what it found (then repeat or recommendations), not the whole list.
                                 playerConnection.playQueue(
                                     if (isSearching) {

@@ -47,6 +47,22 @@ object SearchRelevance {
         }
     }
 
+    fun titleWithArtist(query: String, artist: String): String? {
+        val search = normalize(query)
+        val name = normalize(artist)
+        if (name.isEmpty()) return null
+        return when {
+            search.startsWith("$name ") -> search.removePrefix("$name ")
+            search.endsWith(" $name") -> search.removeSuffix(" $name")
+            else -> null
+        }
+    }
+
+    fun isExactTrackQuery(query: String, track: SpotifyTrack): Boolean {
+        val title = normalize(track.name)
+        return title.isNotEmpty() && track.artists.any { titleWithArtist(query, it.name) == title }
+    }
+
     private fun best(query: String, primary: String?, secondary: List<String>): Int {
         val main = score(query, primary)
         val other = secondary.maxOfOrNull { score(query, it) } ?: 0
@@ -66,7 +82,9 @@ object SearchRelevance {
     }
 
     fun rankTracks(query: String, tracks: List<SpotifyTrack>): List<SpotifyTrack> =
-        order(tracks, dropUnrelated = true) { t -> best(query, t.name, t.artists.map { it.name }) }
+        order(tracks, dropUnrelated = true) { t ->
+            if (isExactTrackQuery(query, t)) 110 else best(query, t.name, t.artists.map { it.name })
+        }
 
     fun rankAlbums(query: String, albums: List<SpotifyAlbum>): List<SpotifyAlbum> =
         order(albums, dropUnrelated = true) { a -> best(query, a.name, a.artists.map { it.name }) }

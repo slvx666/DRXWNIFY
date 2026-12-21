@@ -90,7 +90,8 @@ class PlaylistImportService : Service() {
 
     private fun notification(text: String, done: Int, total: Int, finished: Boolean = false) =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.small_icon)
+            .setSmallIcon(R.drawable.ic_stat_dx)
+            .also { com.metrolist.music.utils.NotificationBranding.brand(it, this) }
             .setContentTitle(getString(R.string.import_playlist))
             .setContentText(text)
             .setOnlyAlertOnce(true)

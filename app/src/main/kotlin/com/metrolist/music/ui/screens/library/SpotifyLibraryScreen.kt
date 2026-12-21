@@ -184,7 +184,9 @@ private fun SpotifyLibraryContent(
     val normalizedQuery = remember(searchQuery) { searchQuery.normalizeForSearch() }
     // Pinned with a long press come first, in the order they were pinned.
     val pins by com.metrolist.music.catalog.LibraryPins.pinned.collectAsState()
-    val filteredEntries = remember(entries, normalizedQuery, pins) {
+    val pinOrder = remember(pins) { pins.withIndex().associate { (i, key) -> key to i } }
+    val accent = libraryAccent()
+    val filteredEntries = remember(entries, normalizedQuery, pinOrder) {
         val found = if (normalizedQuery.isBlank()) {
             entries
         } else {
@@ -192,9 +194,8 @@ private fun SpotifyLibraryContent(
                 matchesNormalizedQuery(normalizedQuery, entry.name, entry.creator)
             }
         }
-        val order = pins.withIndex().associate { (i, key) -> key to i }
         // "Liked songs" (every heart) holds the first place for everyone, before one's own pins.
-        found.sortedBy { if (it.uri == SpotifyLibraryViewModel.APP_LIKED_URI) -1 else order[pinKey(it)] ?: Int.MAX_VALUE }
+        found.sortedBy { if (it.uri == SpotifyLibraryViewModel.APP_LIKED_URI) -1 else pinOrder[pinKey(it)] ?: Int.MAX_VALUE }
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -274,6 +275,7 @@ private fun SpotifyLibraryContent(
                 onSort = viewModel::setSort,
                 onToggleReversed = viewModel::toggleReversed,
                 onToggleGrid = { grid = !grid },
+                accent = accent,
             )
         }
 
@@ -297,13 +299,13 @@ private fun SpotifyLibraryContent(
                         text = year.toString(),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                        color = libraryAccent().color,
+                        color = accent.color,
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
                     )
                 }
             }
             item(key = entry.uri.ifBlank { entry.id }) {
-            val onClick = { openEntry(navController, entry, tabSource) }
+            val onClick = remember(entry.uri, entry.id, tabSource) { { openEntry(navController, entry, tabSource) } }
             // Switching filters fades rows in/out and slides the ones that stay into place,
             // instead of the list snapping to its new contents.
             Box(
@@ -315,9 +317,9 @@ private fun SpotifyLibraryContent(
                     fadeOutSpec = androidx.compose.animation.core.tween(160),
                 ),
             ) {
-                val pinnedHere = pinKey(entry) in pins
-                if (grid) LibraryGridCell(entry, pinnedHere, onClick, showYear = yearSort) { togglePin(entry) }
-                else LibraryRow(entry, pinnedHere, onClick, showYear = yearSort) { togglePin(entry) }
+                val pinnedHere = pinKey(entry) in pinOrder
+                if (grid) LibraryGridCell(entry, pinnedHere, onClick, accent = accent, showYear = yearSort) { togglePin(entry) }
+                else LibraryRow(entry, pinnedHere, onClick, accent = accent, showYear = yearSort) { togglePin(entry) }
             }
             }
         }
@@ -357,6 +359,7 @@ fun LibraryChips(
     accountTabs: List<com.metrolist.music.constants.MetadataSource> = emptyList(),
     onAccountTab: (com.metrolist.music.constants.MetadataSource) -> Unit = {},
 ) {
+    val accent = libraryAccent()
     val labels = listOf(
         Filter.PLAYLISTS to stringResource(R.string.filter_playlists),
         Filter.ALBUMS to stringResource(R.string.filter_albums),
@@ -387,28 +390,28 @@ fun LibraryChips(
             if (current == Filter.ALL.name) {
                 // Order: Albums, Artists, Local, Playlists, VK.
                 labels.filter { it.first != Filter.PLAYLISTS }
-                    .forEach { (f, label) -> Chip(label, selected = false) { onSelect(f) } }
-                Chip(localLabel, selected = false, onClick = onLocal)
+                    .forEach { (f, label) -> Chip(label, selected = false, accent = accent) { onSelect(f) } }
+                Chip(localLabel, selected = false, accent = accent, onClick = onLocal)
                 labels.first { it.first == Filter.PLAYLISTS }.let { (f, label) ->
-                    Chip(label, selected = false) { onSelect(f) }
+                    Chip(label, selected = false, accent = accent) { onSelect(f) }
                 }
-                onConcerts?.let { Chip(concertsLabel, selected = false, onClick = it) }
-                onReviews?.let { Chip(REVIEWS_CHIP, selected = false, onClick = it) }
-                onVk?.let { Chip("VK", selected = false, onClick = it) }
-                accountTabs.forEach { tab -> Chip(accountTabLabel(tab), selected = false) { onAccountTab(tab) } }
+                onConcerts?.let { Chip(concertsLabel, selected = false, accent = accent, onClick = it) }
+                onReviews?.let { Chip(REVIEWS_CHIP, selected = false, accent = accent, onClick = it) }
+                onVk?.let { Chip("VK", selected = false, accent = accent, onClick = it) }
+                accountTabs.forEach { tab -> Chip(accountTabLabel(tab), selected = false, accent = accent) { onAccountTab(tab) } }
             } else {
                 CloseChip(onClick = onClear)
                 if (current == "concerts") {
-                    Chip(concertsLabel, selected = true, onClick = onClear)
+                    Chip(concertsLabel, selected = true, accent = accent, onClick = onClear)
                 } else if (current == "reviews") {
-                    Chip(REVIEWS_CHIP, selected = true, onClick = onClear)
+                    Chip(REVIEWS_CHIP, selected = true, accent = accent, onClick = onClear)
                 } else if (current == "vk") {
-                    Chip("VK", selected = true, onClick = onClear)
+                    Chip("VK", selected = true, accent = accent, onClick = onClear)
                 } else if (current == "local") {
-                    Chip(localLabel, selected = true, onClick = onClear)
+                    Chip(localLabel, selected = true, accent = accent, onClick = onClear)
                 } else {
                     val f = Filter.valueOf(current)
-                    Chip(labels.first { it.first == f }.second, selected = true) { onSelect(f) }
+                    Chip(labels.first { it.first == f }.second, selected = true, accent = accent) { onSelect(f) }
                     if (f == Filter.PLAYLISTS && onCreatePlaylist != null) {
                         IconButton(
                             onClick = onCreatePlaylist,
@@ -437,16 +440,12 @@ fun LibraryChips(
 }
 
 @Composable
-private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+private fun Chip(text: String, selected: Boolean, accent: LibraryAccent = libraryAccent(), onClick: () -> Unit) {
     val isSatanic = LocalAppThemePreset.current == AppThemePreset.SATANIC
     if (isSatanic) {
         val isDark = MaterialTheme.colorScheme.isDarkScheme()
-        val context = LocalContext.current
         val activeFramePainter =
-            SatanicThemeConfig.loadBitmapAsset(
-                context = context,
-                path = SatanicThemeConfig.PATH_ACTIVE_TAB_DECORATION,
-            )
+            if (selected) SatanicThemeConfig.rememberPainter(SatanicThemeConfig.PATH_ACTIVE_TAB_DECORATION) else null
         Box(
             modifier =
                 Modifier
@@ -485,12 +484,12 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     } else {
         Surface(
             shape = RoundedCornerShape(50),
-            color = if (selected) libraryAccent().color else MaterialTheme.colorScheme.surfaceContainerHighest,
+            color = if (selected) accent.color else MaterialTheme.colorScheme.surfaceContainerHighest,
             modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick),
         ) {
             Text(
                 text = text,
-                color = if (selected) libraryAccent().onColor else MaterialTheme.colorScheme.onSurface,
+                color = if (selected) accent.onColor else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
@@ -542,6 +541,7 @@ private fun SortRow(
     onSort: (Sort) -> Unit,
     onToggleReversed: () -> Unit,
     onToggleGrid: () -> Unit,
+    accent: LibraryAccent = libraryAccent(),
 ) {
     var menu by remember { mutableStateOf(false) }
     var yearMenu by remember { mutableStateOf(false) }
@@ -587,7 +587,7 @@ private fun SortRow(
                         text = {
                             Text(
                                 stringResource(res),
-                                color = if (s == sort) libraryAccent().color else MaterialTheme.colorScheme.onSurface,
+                                color = if (s == sort) accent.color else MaterialTheme.colorScheme.onSurface,
                             )
                         },
                         onClick = { onSort(s); menu = false },
@@ -618,9 +618,9 @@ private fun SortRow(
                     label = { Text(selectedYear?.toString() ?: stringResource(R.string.lib_year_filter)) },
                     leadingIcon = { Icon(painterResource(R.drawable.tune), null, Modifier.size(16.dp)) },
                     colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = libraryAccent().color,
-                        selectedLabelColor = libraryAccent().onColor,
-                        selectedLeadingIconColor = libraryAccent().onColor,
+                        selectedContainerColor = accent.color,
+                        selectedLabelColor = accent.onColor,
+                        selectedLeadingIconColor = accent.onColor,
                     ),
                     modifier = Modifier.padding(start = 4.dp),
                 )
@@ -629,7 +629,7 @@ private fun SortRow(
                         text = {
                             Text(
                                 stringResource(R.string.lib_year_all),
-                                color = if (selectedYear == null) libraryAccent().color else MaterialTheme.colorScheme.onSurface,
+                                color = if (selectedYear == null) accent.color else MaterialTheme.colorScheme.onSurface,
                             )
                         },
                         onClick = { onYear(null); yearMenu = false },
@@ -639,7 +639,7 @@ private fun SortRow(
                             text = {
                                 Text(
                                     y.toString(),
-                                    color = if (y == selectedYear) libraryAccent().color else MaterialTheme.colorScheme.onSurface,
+                                    color = if (y == selectedYear) accent.color else MaterialTheme.colorScheme.onSurface,
                                 )
                             },
                             onClick = { onYear(y); yearMenu = false },
@@ -746,13 +746,13 @@ private fun EntryArtwork(entry: SpotifyLibraryEntry, modifier: Modifier) {
 private fun pinKey(entry: SpotifyLibraryEntry): String = entry.uri.ifBlank { entry.id }
 
 @Composable
-private fun PinnedSubtitle(entry: SpotifyLibraryEntry, pinnedHere: Boolean = false, maxLines: Int = 1, showYear: Boolean = false) {
+private fun PinnedSubtitle(entry: SpotifyLibraryEntry, pinnedHere: Boolean = false, maxLines: Int = 1, showYear: Boolean = false, accent: LibraryAccent = libraryAccent()) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (entry.pinned || pinnedHere) {
             Icon(
                 painterResource(R.drawable.ic_push_pin),
                 contentDescription = null,
-                tint = libraryAccent().color,
+                tint = accent.color,
                 modifier = Modifier.size(14.dp),
             )
             Spacer(Modifier.width(4.dp))
@@ -769,7 +769,7 @@ private fun PinnedSubtitle(entry: SpotifyLibraryEntry, pinnedHere: Boolean = fal
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryRow(entry: SpotifyLibraryEntry, pinnedHere: Boolean, onClick: () -> Unit, showYear: Boolean = false, onLongClick: () -> Unit) {
+private fun LibraryRow(entry: SpotifyLibraryEntry, pinnedHere: Boolean, onClick: () -> Unit, accent: LibraryAccent = libraryAccent(), showYear: Boolean = false, onLongClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -787,14 +787,14 @@ private fun LibraryRow(entry: SpotifyLibraryEntry, pinnedHere: Boolean, onClick:
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(2.dp))
-            PinnedSubtitle(entry, pinnedHere, showYear = showYear)
+            PinnedSubtitle(entry, pinnedHere, showYear = showYear, accent = accent)
         }
     }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryGridCell(entry: SpotifyLibraryEntry, pinnedHere: Boolean, onClick: () -> Unit, showYear: Boolean = false, onLongClick: () -> Unit) {
+private fun LibraryGridCell(entry: SpotifyLibraryEntry, pinnedHere: Boolean, onClick: () -> Unit, accent: LibraryAccent = libraryAccent(), showYear: Boolean = false, onLongClick: () -> Unit) {
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -804,7 +804,7 @@ private fun LibraryGridCell(entry: SpotifyLibraryEntry, pinnedHere: Boolean, onC
         EntryArtwork(entry, Modifier.fillMaxWidth().aspectRatio(1f))
         Spacer(Modifier.height(6.dp))
         Text(entry.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        PinnedSubtitle(entry, pinnedHere, showYear = showYear)
+        PinnedSubtitle(entry, pinnedHere, showYear = showYear, accent = accent)
     }
 }
 
@@ -823,6 +823,7 @@ fun accountTabLabel(source: com.metrolist.music.constants.MetadataSource): Strin
  */
 @Composable
 private fun AccountTabChips(source: com.metrolist.music.constants.MetadataSource, selected: Filter, onSelect: (Filter) -> Unit, onClose: () -> Unit) {
+    val accent = libraryAccent()
     val tabs = listOf(
         Filter.ALBUMS to stringResource(R.string.filter_albums),
         Filter.ARTISTS to stringResource(R.string.filter_artists),
@@ -838,16 +839,16 @@ private fun AccountTabChips(source: com.metrolist.music.constants.MetadataSource
     ) {
         Surface(
             shape = RoundedCornerShape(50),
-            color = libraryAccent().color,
+            color = accent.color,
             modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClose),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)) {
-                Text(accountTabLabel(source), style = MaterialTheme.typography.labelLarge, color = libraryAccent().onColor)
+                Text(accountTabLabel(source), style = MaterialTheme.typography.labelLarge, color = accent.onColor)
                 Spacer(Modifier.width(4.dp))
-                Icon(painterResource(R.drawable.close), contentDescription = null, modifier = Modifier.size(16.dp), tint = libraryAccent().onColor)
+                Icon(painterResource(R.drawable.close), contentDescription = null, modifier = Modifier.size(16.dp), tint = accent.onColor)
             }
         }
-        tabs.forEach { (value, label) -> Chip(label, selected = value == selected) { onSelect(value) } }
+        tabs.forEach { (value, label) -> Chip(label, selected = value == selected, accent = accent) { onSelect(value) } }
     }
 }
 
@@ -906,6 +907,7 @@ fun VkLibraryChips(
     onTab: (com.metrolist.music.viewmodels.VkLibraryTab) -> Unit,
     onClose: () -> Unit,
 ) {
+    val accent = libraryAccent()
     val tabs = listOf(
         com.metrolist.music.viewmodels.VkLibraryTab.TRACKS to stringResource(R.string.vk_tab_tracks),
         com.metrolist.music.viewmodels.VkLibraryTab.ALBUMS to stringResource(R.string.filter_albums),
@@ -937,12 +939,12 @@ fun VkLibraryChips(
             val selected = value == tab
             Surface(
                 shape = RoundedCornerShape(50),
-                color = if (selected) libraryAccent().color else MaterialTheme.colorScheme.surfaceContainerHighest,
+                color = if (selected) accent.color else MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onTab(value) },
             ) {
                 Text(
                     text = label,
-                    color = if (selected) libraryAccent().onColor else MaterialTheme.colorScheme.onSurface,
+                    color = if (selected) accent.onColor else MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )

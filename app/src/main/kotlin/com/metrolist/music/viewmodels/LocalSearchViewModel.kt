@@ -18,6 +18,7 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.utils.dataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -54,7 +55,7 @@ constructor(
     init {
         // "Library" means the whole library: what is on the device AND what the linked music
         // account holds. The account can't search inside itself, so it is filtered here.
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             combine(
                 query,
                 filter,

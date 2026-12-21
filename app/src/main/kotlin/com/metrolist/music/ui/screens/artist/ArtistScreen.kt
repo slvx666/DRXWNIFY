@@ -163,6 +163,20 @@ fun ArtistScreen(
     val catalogArtist by viewModel.catalogArtist.collectAsState()
     val catalogLoaded by viewModel.catalogLoaded.collectAsState()
     val catalogFailed by viewModel.catalogFailed.collectAsState()
+    // Popular tracks: hearts for the ones in the user's likes, as on album pages.
+    val topTrackIds = remember(catalogTopTracks) { catalogTopTracks.take(10).map { it.id } }
+    val likedTracks by com.metrolist.music.playback.SpotifyLikeCache.liked.collectAsState()
+    LaunchedEffect(topTrackIds) {
+        if (topTrackIds.isNotEmpty()) com.metrolist.music.playback.SpotifyLikeCache.ensureLoaded(topTrackIds)
+    }
+    val topSpotifyToYt by androidx.compose.runtime.produceState<Map<String, String>>(emptyMap(), topTrackIds) {
+        value = if (topTrackIds.isEmpty()) emptyMap() else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            database.getSpotifyMatchesBySpotifyIds(topTrackIds).associate { it.spotifyId to it.youtubeId }
+        }
+    }
+    val currentCatalogId by androidx.compose.runtime.produceState<String?>(null, mediaMetadata?.id) {
+        value = com.metrolist.music.playback.SpotifyMetadataRegistry.catalogIdOf(database, mediaMetadata?.id)
+    }
     val monthlyListenersTemplate = stringResource(R.string.spotify_monthly_listeners)
     // With a linked Spotify / Yandex Music account the whole profile (photo, name, tracks, releases,
     // similar artists) comes from that catalog; the YouTube page is only a fallback — also when the
@@ -424,6 +438,8 @@ fun ArtistScreen(
                                 com.metrolist.music.ui.screens.friends.ArtistGenreTags(
                                     artistName,
                                     Modifier.padding(bottom = 12.dp),
+                                    releases = catalogReleases.map { it.name },
+                                    artistId = viewModel.catalogArtistId,
                                 )
 
                                 // Buttons Row
@@ -754,22 +770,33 @@ fun ArtistScreen(
                     // Full discography from Spotify / Yandex Music (YouTube pages miss many EPs and
                     // older albums). Shown right after the top songs; YouTube's own album/single rows
                     // are hidden while it is available, so nothing appears twice.
-                    val releaseAlbums = catalogReleases.filter {
+                    val today = java.time.LocalDate.now().toString()
+                    val (upcoming, available) = catalogReleases.partition { release ->
+                        val date = release.releaseDate
+                        if (date != null && date.length >= 10) date.take(10) > today
+                        else release.albumType == "prerelease"
+                    }
+                    val releaseAlbums = available.filter {
                         it.albumType.equals("album", ignoreCase = true) || it.albumType.equals("compilation", ignoreCase = true)
                     }
-                    val releaseSingles = catalogReleases.filterNot { it in releaseAlbums }
+                    val releaseSingles = available.filterNot { it in releaseAlbums }
                     var catalogRowsShown = catalogReleases.isEmpty()
                     fun catalogRows() {
                         if (catalogRowsShown) return
                         catalogRowsShown = true
                         listOf(
+                            "catalog_upcoming" to upcoming.sortedBy { it.releaseDate },
                             "catalog_albums" to releaseAlbums,
                             "catalog_singles" to releaseSingles,
                         ).forEach { (key, releases) ->
                             if (releases.isEmpty()) return@forEach
                             item(key = "${key}_title") {
                                 NavigationTitle(
-                                    title = if (key == "catalog_albums") stringResource(R.string.albums) else stringResource(R.string.singles_and_eps),
+                                    title = stringResource(when (key) {
+                                        "catalog_upcoming" -> R.string.upcoming_releases
+                                        "catalog_albums" -> R.string.albums
+                                        else -> R.string.singles_and_eps
+                                    }),
                                     modifier = Modifier.animateItem(),
                                 )
                             }
@@ -778,7 +805,12 @@ fun ArtistScreen(
                                     contentPadding = WindowInsets.systemBars.only(WindowInsetsSides.Horizontal).asPaddingValues(),
                                 ) {
                                     items(items = releases, key = { "${key}_${it.id}" }) { release ->
-                                        val albumItem = remember(release.id) { release.toAlbumItem() }
+                                        val albumItem = remember(release, key) {
+                                            val item = release.toAlbumItem()
+                                            if (key == "catalog_upcoming" && release.releaseDate != null)
+                                                item.copy(title = "${release.releaseDate} · ${release.name}", year = null)
+                                            else item
+                                        }
                                         YouTubeGridItem(
                                             item = albumItem,
                                             isActive = mediaMetadata?.album?.id == albumItem.id,
@@ -787,7 +819,12 @@ fun ArtistScreen(
                                             thumbnailRatio = 1f,
                                             modifier = Modifier
                                                 .combinedClickable(
-                                                    onClick = { navController.navigate("spotify_album/${release.id}") },
+                                                    onClick = {
+                                                        if (release.uri?.startsWith("spotify:prerelease:") == true) {
+                                                            val uri = android.net.Uri.parse("https://open.spotify.com/prerelease/${release.id}")
+                                                            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
+                                                        } else navController.navigate("spotify_album/${release.id}")
+                                                    },
                                                 )
                                                 .animateItem(),
                                         )
@@ -811,10 +848,35 @@ fun ArtistScreen(
                         val topTracks = catalogTopTracks.take(10)
                         items(items = topTracks, key = { "catalog_top_${it.id}" }) { track ->
                             val songItem = remember(track.id) { track.toSongItem() }
+                            val trackLiked = com.metrolist.music.playback.SpotifyLikeCache.isSongLiked(track, likedTracks) ||
+                                com.metrolist.music.playback.rememberCatalogTrackLiked(database, track.id, topSpotifyToYt[track.id])
+                            val plays = track.playCount ?: com.metrolist.spotify.models.SpotifyPlayCounts[track.id]
                             YouTubeListItem(
                                 item = songItem,
-                                isActive = false,
+                                isActive = currentCatalogId != null && currentCatalogId == track.id,
                                 isPlaying = isPlaying,
+                                badges = {
+                                    if (trackLiked) {
+                                        Icon(
+                                            painterResource(R.drawable.favorite),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp).padding(end = 2.dp),
+                                        )
+                                    }
+                                    if (songItem.explicit) com.metrolist.music.ui.component.Icon.Explicit()
+                                },
+                                trailingContent = {
+                                    plays?.takeIf { it > 0 }?.let {
+                                        Text(
+                                            text = com.metrolist.music.playback.SpotifyPlays.format(it),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(end = 6.dp),
+                                        )
+                                    }
+                                },
                                 modifier = Modifier
                                     .combinedClickable(
                                         onClick = {

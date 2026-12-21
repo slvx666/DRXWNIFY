@@ -331,6 +331,16 @@ fun themeAccentStyle(style: TextStyle): TextStyle = when (LocalAppThemePreset.cu
     else -> style
 }
 
+/**
+ * A settings group's title. Satanic's metal face has Latin letters only: a Russian title fell back to
+ * the plain face and a Latin one ("Android Auto") stood out in the metal one. All of them plain there.
+ */
+@Composable
+fun themeSettingsTitleStyle(style: TextStyle): TextStyle = when (LocalAppThemePreset.current) {
+    AppThemePreset.SATANIC -> style
+    else -> themeAccentStyle(style)
+}
+
 /** The weight a section title is set in (the metal face has only its regular one). */
 @Composable
 fun themeSectionWeight(): FontWeight = when (LocalAppThemePreset.current) {

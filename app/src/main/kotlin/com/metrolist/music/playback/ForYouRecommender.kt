@@ -38,9 +38,9 @@ import timber.log.Timber
  * The home page's "For you" covers and the dice's endless radio.
  *
  * Both grow from the listener's whole taste, not from what played a moment ago: each round draws
- * six liked tracks of the main account at random (its whole Liked Songs, the app's own likes),
+ * six liked tracks of the main account at random (its own Liked Songs),
  * takes two artists the catalog lists as similar to each one's artist, and a couple of random
- * popular songs of each. With too few likes, followed artists and the most played ones overall fill
+ * popular songs of each. With too few likes, followed artists from that same account fill
  * in. Every round draws other likes, so the radio wanders across everything the listener likes.
  *
  * Built for speed: Spotify's gateway answers 500 to a burst of artist overviews, so a round is a
@@ -94,20 +94,14 @@ object ForYouRecommender {
         /** One entry per liked track (an artist liked often is drawn more often). */
         val liked: List<Seed>,
         val followed: List<Seed>,
-        /** The most played artists of all time. */
-        val listened: List<Seed>,
     ) {
-        val isEmpty: Boolean get() = liked.isEmpty() && followed.isEmpty() && listened.isEmpty()
+        val isEmpty: Boolean get() = liked.isEmpty() && followed.isEmpty()
     }
 
-    // Changes slowly and every session needs it: kept for a while instead of read again per dice.
-    @Volatile private var sharedTaste: Pair<Long, Taste>? = null
-    @Volatile private var sharedSeeds: Pair<Long, Seeds>? = null
     @Volatile private var sharedMixes: Pair<Long, List<SpotifyTrack>>? = null
     private val artistByName = java.util.concurrent.ConcurrentHashMap<String, String>()
     private const val SHARED_TTL_MS = 30 * 60 * 1000L
 
-    @Volatile private var searchTargetCache: Pair<Long, MetadataSource?>? = null
 
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -115,8 +109,7 @@ object ForYouRecommender {
 
     /** The liked list was read anew (LikedSongsSync): the next session draws from all of it. */
     fun likesChanged() {
-        sharedSeeds = null
-        sharedTaste = null
+        sharedMixes = null
     }
 
     /** The tracks shown on the home page. */
@@ -139,6 +132,7 @@ object ForYouRecommender {
         private val hideExplicit: Boolean,
         exclude: Collection<String> = emptySet(),
     ) {
+        private val main = Catalog.source
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val lock = Any()
         private val used = HashSet(exclude)
@@ -188,7 +182,7 @@ object ForYouRecommender {
          * answers), never waiting longer. The next ones are found meanwhile.
          */
         suspend fun next(count: Int, waitMs: Long = DEFAULT_WAIT_MS): List<SpotifyTrack> = nextLock.withLock {
-            if (count <= 0) return@withLock emptyList()
+            if (count <= 0 || Catalog.source != main) return@withLock emptyList()
             withTimeoutOrNull(waitMs) {
                 if (prepare()) {
                     fill(count)
@@ -196,6 +190,7 @@ object ForYouRecommender {
                 }
                 Unit
             }
+            if (Catalog.source != main) return@withLock emptyList()
             val out = take(count)
             fill(AHEAD)
             ForYouSeen.record(out.map { it.id })
@@ -204,9 +199,12 @@ object ForYouRecommender {
 
         private suspend fun prepare(): Boolean = prepareLock.withLock {
             if (taste != null && seeds != null) return@withLock true
-            if (!Catalog.ensureAuthenticated()) return@withLock false
-            taste = sharedTaste.fresh() ?: taste(database).also { sharedTaste = System.currentTimeMillis() to it }
-            seeds = sharedSeeds.fresh() ?: seeds(database).also { if (!it.isEmpty) sharedSeeds = System.currentTimeMillis() to it }
+            if (Catalog.source != main || !Catalog.ensureAuthenticated(main)) return@withLock false
+            val tracks = main?.let(LikedSongsCache::recommendationTracks).orEmpty()
+            val account = main?.let(AccountLikes::forRecommendations) ?: AccountLikes.Likes(emptyList(), emptyList())
+            if (Catalog.source != main) return@withLock false
+            taste = taste(tracks, account)
+            seeds = if (main == null) guestSeeds(database) else seeds(tracks, account)
             true
         }
 
@@ -268,6 +266,7 @@ object ForYouRecommender {
 
         /** One round; the number of new tracks it brought. */
         private suspend fun round(): Int {
+            if (Catalog.source != main) return 0
             val s = seeds ?: return 0
             val before = synchronized(lock) { added }
             val picked = pickSeeds(s, fast = rounds == 0)
@@ -314,7 +313,6 @@ object ForYouRecommender {
             fun takeAll() {
                 takeFrom(s.liked)
                 takeFrom(s.followed)
-                takeFrom(s.listened)
             }
             takeAll()
             if (out.size < SEEDS_PER_ROUND && seedsUsed.isNotEmpty()) {
@@ -443,21 +441,14 @@ object ForYouRecommender {
     /** The catalog id of [seed]'s artist: known, remembered, or found by its exact name. */
     private suspend fun resolve(seed: Seed): String? {
         seed.id?.let { return it }
-        val target = searchTarget() ?: return null
+        val target = searchTarget()
         val cacheKey = "$target|${seed.key}"
         artistByName[cacheKey]?.let { return it }
         return withTimeoutOrNull(REQUEST_TIMEOUT_MS) { exactArtist(target, seed.name) }
             ?.also { artistByName[cacheKey] = it }
     }
 
-    /** Where names are looked up: Spotify when it can be reached (no VPN: the main account's catalog). */
-    private suspend fun searchTarget(): MetadataSource? {
-        searchTargetCache?.takeIf { System.currentTimeMillis() - it.first < 5 * 60_000L }?.let { return it.second }
-        val spotify = withTimeoutOrNull(REQUEST_TIMEOUT_MS) { Catalog.ensureSearchable(MetadataSource.SPOTIFY) } == true
-        val target = if (spotify) MetadataSource.SPOTIFY else Catalog.source
-        searchTargetCache = System.currentTimeMillis() to target
-        return target
-    }
+    private fun searchTarget(): MetadataSource = Catalog.source ?: MetadataSource.SPOTIFY
 
     /**
      * A name counts only when the catalog has an artist of exactly that name: a SoundCloud uploader
@@ -478,7 +469,7 @@ object ForYouRecommender {
     // ── Taste ────────────────────────────────────────────────────────────────────────────────────
 
     /** What is not recommended again, and how much Cyrillic is listened to. Read from what is at hand. */
-    private suspend fun taste(database: MusicDatabase): Taste {
+    private fun taste(tracks: List<SpotifyTrack>, account: AccountLikes.Likes): Taste {
         val known = HashSet<String>()
         var cyrillic = 0
         var total = 0
@@ -489,16 +480,8 @@ object ForYouRecommender {
             known += trackKey(artist, title)
         }
 
-        database.events().first().take(600).forEach { e ->
-            sample(e.song.artists.firstOrNull()?.name.orEmpty(), e.song.song.title)
-        }
-        database.likedSongs(SongSortType.CREATE_DATE, descending = true).first().forEach { s ->
-            sample(s.artists.firstOrNull()?.name.orEmpty(), s.song.title)
-        }
-        mainLiked().forEach { t -> sample(t.artists.firstOrNull()?.name.orEmpty(), t.name) }
-        // The linked accounts as they were last read: asking them takes up to 15 s, so they are
-        // refreshed behind for the next time instead.
-        AccountLikes.lastKnown().tracks.forEach { sample(it.artist, it.title) }
+        tracks.forEach { t -> sample(t.artists.firstOrNull()?.name.orEmpty(), t.name) }
+        if (tracks.isEmpty()) account.tracks.forEach { sample(it.artist, it.title) }
         background.launch { runCatching { AccountLikes.all() } }
 
         return Taste(
@@ -507,50 +490,43 @@ object ForYouRecommender {
         )
     }
 
-    /** The main account's whole Liked Songs, as kept on the device (no request). */
-    private fun mainLiked(): List<SpotifyTrack> =
-        Catalog.source?.let { runCatching { LikedSongsCache.get(it.name) }.getOrNull() }?.tracks.orEmpty()
+    private suspend fun guestSeeds(database: MusicDatabase): Seeds {
+        val local = com.metrolist.music.catalog.LikedView.recommendationLikes(
+            database, SongSortType.CREATE_DATE, descending = true,
+        ).first().mapNotNull { song ->
+            song.artists.firstOrNull()?.let { Seed(dbCatalogId(it.id), it.name) }
+        }
+        val followed = database.artistsBookmarked(ArtistSortType.CREATE_DATE, descending = true).first()
+            .map { Seed(dbCatalogId(it.artist.id), it.artist.name) }
+        return Seeds(local, followed)
+    }
 
-    private suspend fun seeds(database: MusicDatabase): Seeds {
+    private fun seeds(tracks: List<SpotifyTrack>, account: AccountLikes.Likes): Seeds {
         val likedKeys = HashSet<String>()
         val liked = ArrayList<Seed>()
         fun like(artistId: String?, artist: String, title: String) {
             if (artist.isBlank()) return
             if (likedKeys.add(trackKey(artist, title))) liked += Seed(artistId?.takeIf { it.isNotBlank() }, artist)
         }
-        // The main account's likes, the whole list; then the likes made in the app.
-        mainLiked().forEach { t ->
+        tracks.forEach { t ->
             val a = t.artists.firstOrNull() ?: return@forEach
             like(a.id, a.name, t.name)
         }
-        database.likedSongs(SongSortType.CREATE_DATE, descending = true).first().forEach { s ->
-            val a = s.artists.firstOrNull() ?: return@forEach
-            like(dbCatalogId(a.id), a.name, s.song.title)
-        }
-        val account = AccountLikes.lastKnown()
         // Liked Songs not read on this device yet: the accounts' latest likes as last read.
-        if (liked.size < SEEDS_PER_ROUND * 4) {
+        if (tracks.isEmpty()) {
             account.tracks.forEach { t ->
                 val (id, name) = t.artists.firstOrNull() ?: return@forEach
                 like(id, name, t.title)
             }
         }
-        val followed = (
-            database.artistsBookmarked(ArtistSortType.CREATE_DATE, descending = true).first()
-                .map { Seed(dbCatalogId(it.artist.id), it.artist.name) } +
-                account.artists.map { Seed(null, it) }
-            ).distinctBy { it.key }
-        val listened = runCatching { database.mostPlayedArtists(fromTimeStamp = 0L, limit = 40).first() }
-            .getOrDefault(emptyList())
-            .map { Seed(dbCatalogId(it.artist.id), it.artist.name) }
-        Timber.i("forYou: seeds from %d likes, %d followed, %d most played", liked.size, followed.size, listened.size)
-        return Seeds(liked, followed, listened)
+        val followed = account.artists.map { Seed(null, it) }.distinctBy { it.key }
+        return Seeds(liked, followed)
     }
 
     // ── Spotify's mixes (only without any taste to grow from) ────────────────────────────────────
 
     private suspend fun mixes(): List<SpotifyTrack> {
-        if (!Catalog.state.value.spotifyConnected) return emptyList()
+        if (Catalog.source != MetadataSource.SPOTIFY) return emptyList()
         sharedMixes.fresh()?.let { return it }
         return withTimeoutOrNull(REQUEST_TIMEOUT_MS * 2) { madeForYou() }.orEmpty()
             .also { if (it.isNotEmpty()) sharedMixes = System.currentTimeMillis() to it }

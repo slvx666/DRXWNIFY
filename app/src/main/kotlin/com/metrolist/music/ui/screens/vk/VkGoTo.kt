@@ -165,35 +165,45 @@ fun VkGoToScreen(navController: NavController, toArtist: Boolean, fullId: String
 /** Where the album / artist of the VK track is: a page route, or null when it can't be found. */
 private suspend fun findRoute(toArtist: Boolean, fullId: String, title: String, artist: String): String? {
     val info = VkCatalog.trackInfo(fullId)
-    val firstArtist = (info?.artists?.firstOrNull()?.name ?: artist.split(", ", " & ", " feat. ", " ft. ").firstOrNull())
-        ?.trim()?.takeIf { it.isNotEmpty() }
+    val firstArtist = info?.artists?.firstOrNull { it.name.isNotBlank() }?.name
+        ?: artist.split(", ", " & ", " feat. ", " ft. ").firstOrNull()?.trim()?.takeIf(String::isNotBlank)
     if (toArtist) {
         // VK's own artist page when VK has one; else the artist of the same name in the search catalog.
         info?.artists?.firstOrNull { it.id != null }?.let { return "spotify_artist/${VkCatalog.artistId(it.id!!)}" }
-        val name = firstArtist ?: return null
-        CrossCatalog.spotifyArtistByName(name)?.let { return "spotify_artist/$it" }
-        return null
+        firstArtist?.let { name -> CrossCatalog.spotifyArtistByName(name)?.let { return "spotify_artist/$it" } }
+    } else {
+        info?.album?.let { a -> return "spotify_album/${VkCatalog.playlistId(a.ownerId, a.id, a.accessKey)}" }
     }
-    info?.album?.let { a -> return "spotify_album/${VkCatalog.playlistId(a.ownerId, a.id, a.accessKey)}" }
     // An upload: the same track in the search catalog, and the album that track is on (taken from
     // the search answer itself — asking for the track again was rate-limited and found nothing).
     val trackTitle = (info?.title ?: title).trim()
-    if (trackTitle.isBlank()) return null
+    val duration = info?.durationSec ?: 0
+    if (trackTitle.isBlank() || firstArtist == null && duration <= 0) return null
     if (!Catalog.ensureSearchable(MetadataSource.SPOTIFY)) return null
     val wantedTitle = norm(cleanTitle(trackTitle))
     val wantedArtist = firstArtist?.let(::norm).orEmpty()
     val queries = listOfNotNull(firstArtist?.let { "$it ${cleanTitle(trackTitle)}" }, cleanTitle(trackTitle)).distinct()
     for (query in queries) {
         val found = Catalog.searchIn(MetadataSource.SPOTIFY, query, listOf("track"), 20).getOrNull()?.tracks?.items.orEmpty()
-        val best = found.filter { it.album?.id?.isNotBlank() == true }.firstOrNull { t ->
+        val matches = found.filter { t ->
             val n = norm(cleanTitle(t.name))
-            (n == wantedTitle || n.startsWith(wantedTitle) || wantedTitle.startsWith(n)) &&
-                (wantedArtist.isEmpty() || t.artists.any { a -> norm(a.name) == wantedArtist })
+            n == wantedTitle && (if (wantedArtist.isEmpty()) {
+                t.durationMs > 0 && kotlin.math.abs(t.durationMs / 1000 - duration) <= 3
+            } else {
+                t.artists.any { a -> norm(a.name) == wantedArtist }
+            })
         }
-        if (best != null) return "spotify_album/${best.album!!.id}"
+        if (wantedArtist.isEmpty() && matches.map { norm(it.artists.firstOrNull()?.name.orEmpty()) }.distinct().size > 1) continue
+        if (toArtist) {
+            matches.firstNotNullOfOrNull { t -> t.artists.firstNotNullOfOrNull { a -> a.id?.takeIf(String::isNotBlank) } }
+                ?.let { return "spotify_artist/$it" }
+        } else {
+            matches.firstNotNullOfOrNull { it.album?.id?.takeIf(String::isNotBlank) }
+                ?.let { return "spotify_album/$it" }
+        }
     }
     // The track itself didn't come up: an album of the artist named like the title (a single).
-    if (firstArtist != null) CrossCatalog.spotifyAlbumByName(cleanTitle(trackTitle), firstArtist)?.let { return "spotify_album/$it" }
+    if (!toArtist && firstArtist != null) CrossCatalog.spotifyAlbumByName(cleanTitle(trackTitle), firstArtist)?.let { return "spotify_album/$it" }
     return null
 }
 

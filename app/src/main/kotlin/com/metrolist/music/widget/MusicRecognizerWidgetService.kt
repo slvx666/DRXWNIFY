@@ -105,7 +105,8 @@ class MusicRecognizerWidgetService : Service() {
         )
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_widget_mic)
+            .setSmallIcon(R.drawable.ic_stat_dx)
+            .also { com.metrolist.music.utils.NotificationBranding.brand(it, this) }
             .setContentTitle(getString(R.string.widget_recognizer_listening))
             .setContentText(getString(R.string.widget_recognizer_notification_text))
             .setContentIntent(openAppIntent)

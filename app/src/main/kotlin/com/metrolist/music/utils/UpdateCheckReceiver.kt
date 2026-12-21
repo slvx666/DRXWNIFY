@@ -90,7 +90,8 @@ class UpdateCheckReceiver : BroadcastReceiver() {
                 manager.notify(
                     NOTIFICATION_ID,
                     NotificationCompat.Builder(context, CHANNEL_ID)
-                        .setSmallIcon(R.drawable.small_icon)
+                        .setSmallIcon(R.drawable.ic_stat_dx)
+                        .also { com.metrolist.music.utils.NotificationBranding.brand(it, context) }
                         .setContentTitle(context.getString(R.string.app_update_offer_title, available.version))
                         .setContentText(context.getString(R.string.app_update_notification_text))
                         .setPriority(NotificationCompat.PRIORITY_LOW)

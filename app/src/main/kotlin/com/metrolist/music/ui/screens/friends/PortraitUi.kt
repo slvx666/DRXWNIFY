@@ -156,21 +156,25 @@ fun GenreTags(tags: List<String>, modifier: Modifier = Modifier) {
 
 /** An artist's genre tags (artist page): looked up on first opening, then kept for a month. */
 @Composable
-fun ArtistGenreTags(artistName: String?, modifier: Modifier = Modifier) {
+fun ArtistGenreTags(artistName: String?, modifier: Modifier = Modifier, releases: List<String> = emptyList(), artistId: String? = null) {
     if (artistName.isNullOrBlank()) return
-    val version by Genres.version.collectAsState()
-    LaunchedEffect(artistName) { runCatching { Genres.ensure(listOf(artistName)) } }
-    val tags = remember(artistName, version) { Genres.cached(artistName) }
+    var tags by remember(artistName, artistId) { mutableStateOf(Genres.cached(artistName)) }
+    LaunchedEffect(artistName, releases, artistId) {
+        val resolved = runCatching { Genres.profileTags(artistName, releases, artistId) }.getOrNull()
+        if (!resolved.isNullOrEmpty()) tags = resolved
+    }
     GenreTags(tags, modifier)
 }
 
 /** An album's genre tags (album page): its own Last.fm tags, else the artist's. */
 @Composable
-fun AlbumGenreTags(artistName: String?, albumName: String?, modifier: Modifier = Modifier) {
+fun AlbumGenreTags(artistName: String?, albumName: String?, modifier: Modifier = Modifier, year: String? = null, artistId: String? = null) {
     if (artistName.isNullOrBlank() || albumName.isNullOrBlank()) return
-    var tags by remember(artistName, albumName) { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(artistName, albumName) {
-        tags = runCatching { Genres.ofAlbum(artistName, albumName) }.getOrDefault(emptyList()).take(4)
+    var tags by remember(artistName, albumName, year, artistId) { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(artistName, albumName, year, artistId) {
+        tags = Genres.cached(artistName).take(5)
+        val resolved = runCatching { Genres.ofAlbum(artistName, albumName, year, artistId) }.getOrNull()
+        if (!resolved.isNullOrEmpty()) tags = resolved.take(5)
     }
     GenreTags(tags, modifier)
 }

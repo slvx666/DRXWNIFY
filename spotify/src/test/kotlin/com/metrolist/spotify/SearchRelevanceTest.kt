@@ -44,6 +44,15 @@ class SearchRelevanceTest {
     }
 
     @Test
+    fun exactTrackAndArtistBeatsTheCatalogOrder() {
+        val exact = track("Falling", "BLACKSHAPE")
+        val tracks = listOf(track("Falling Blackshape", "Another Artist"), track("Falling Again", "BLACKSHAPE"), exact)
+        assertEquals(exact, SearchRelevance.rankTracks("Falling — Blackshape", tracks).first())
+        assertEquals(exact, SearchRelevance.rankTracks("Blackshape Falling", tracks).first())
+        assertEquals(null, SearchRelevance.titleWithArtist("blackshape", "BLACKSHAPE"))
+    }
+
+    @Test
     fun nothingRelevantKeepsCatalogOrder() {
         val ranked = SearchRelevance.rankArtists("zzz", listOf(artist("A"), artist("B")))
         assertEquals(listOf("A", "B"), ranked.map { it.name })

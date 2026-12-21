@@ -304,7 +304,7 @@ fun GothicPlayerControls(
             IconButton(
                 onClick = onToggleShuffle,
                 enabled = !isListenTogetherGuest,
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.weight(52f, fill = false).size(52.dp),
             ) {
                 Icon(
                     painter = androidx.compose.ui.res.painterResource(R.drawable.shuffle),
@@ -316,7 +316,7 @@ fun GothicPlayerControls(
 
             // Previous Button with control_button_frame.png
             Box(
-                modifier = Modifier.size(68.dp),
+                modifier = Modifier.weight(68f, fill = false).size(68.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (controlButtonFrame != null) {
@@ -344,7 +344,7 @@ fun GothicPlayerControls(
 
             // Play/Pause Button with play_button_frame.png
             Box(
-                modifier = Modifier.size(92.dp),
+                modifier = Modifier.weight(92f, fill = false).size(92.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (playButtonFrame != null) {
@@ -373,7 +373,7 @@ fun GothicPlayerControls(
 
             // Next Button with control_button_frame.png
             Box(
-                modifier = Modifier.size(68.dp),
+                modifier = Modifier.weight(68f, fill = false).size(68.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (controlButtonFrame != null) {
@@ -403,7 +403,7 @@ fun GothicPlayerControls(
             IconButton(
                 onClick = onToggleRepeat,
                 enabled = !isListenTogetherGuest,
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.weight(52f, fill = false).size(52.dp),
             ) {
                 Icon(
                     painter = androidx.compose.ui.res.painterResource(

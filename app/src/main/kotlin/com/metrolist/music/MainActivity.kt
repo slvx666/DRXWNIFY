@@ -24,8 +24,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -323,7 +321,7 @@ class MainActivity : ComponentActivity() {
         // the binding. onStart() means the activity is becoming visible, so a plain startService()
         // is allowed here. It must NOT be startForegroundService(): that obliges the service to call
         // startForeground() within seconds on EVERY call, but an already-running, paused service
-        // (Media3 left the foreground state) doesn't — reopening the app then ended in an ANR kill
+        // (Media3 left the foreground state) doesn't вЂ” reopening the app then ended in an ANR kill
         // ("startForegroundService() did not then call startForeground()").
         try {
             startService(Intent(this, MusicService::class.java))
@@ -416,7 +414,7 @@ class MainActivity : ComponentActivity() {
         // Own playlist covers: moved out of the cache, and re-pointed after a restore.
         lifecycleScope.launch { com.metrolist.music.utils.PlaylistCovers.relink(applicationContext, database) }
 
-        // Russian unless English was chosen (Settings → Content → App language).
+        // Russian unless English was chosen (Settings в†’ Content в†’ App language).
         com.metrolist.music.utils.AppLanguage.apply(
             this,
             com.metrolist.music.utils.AppLanguage.resolve(dataStore[AppLanguageKey]),
@@ -487,7 +485,8 @@ class MainActivity : ComponentActivity() {
                                         val notif =
                                             NotificationCompat
                                                 .Builder(this@MainActivity, "updates")
-                                                .setSmallIcon(R.drawable.update)
+                                                .setSmallIcon(R.drawable.ic_stat_dx)
+                                                .also { com.metrolist.music.utils.NotificationBranding.brand(it, this@MainActivity) }
                                                 .setContentTitle(getString(R.string.update_available_title))
                                                 .setContentText(releaseInfo.versionName)
                                                 .setContentIntent(pending)
@@ -660,7 +659,7 @@ class MainActivity : ComponentActivity() {
                     } ?: true
                 }
                 // Played only after ~8 h without using the app (it hides that cold load), never twice
-                // in one process — an activity restart (rotation, theme change) must not replay it.
+                // in one process вЂ” an activity restart (rotation, theme change) must not replay it.
                 var introVisible by remember {
                     mutableStateOf(
                         !com.metrolist.music.ui.component.AppIntroState.played && launchedPlainly &&
@@ -914,7 +913,7 @@ class MainActivity : ComponentActivity() {
                     label = "miniPlayerHide",
                 )
 
-                // "To chats" from the player's share: the player steps down so "Forward to…" is seen.
+                // "To chats" from the player's share: the player steps down so "Forward toвЂ¦" is seen.
                 val forwarding by com.metrolist.music.friends.ChatHub.forward.collectAsState()
                 LaunchedEffect(forwarding) {
                     if (forwarding != null && playerBottomSheetState.isExpanded) playerBottomSheetState.collapseSoft()
@@ -1154,7 +1153,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                         if (isSelected) {
                                             // Tapping the current tab again returns it to the state it
-                                            // opens in — for Search that is the empty search box, not
+                                            // opens in вЂ” for Search that is the empty search box, not
                                             // the results of the last query.
                                             val currentRouteNow = navController.currentBackStackEntry?.destination?.route
                                             if (screen == Screens.Search && currentRouteNow?.startsWith("search/") == true) {
@@ -1264,7 +1263,7 @@ class MainActivity : ComponentActivity() {
                                             Modifier
                                                 .align(Alignment.BottomCenter)
                                                 // Always its full height: it slides out and back (below), it
-                                                // doesn't collapse — collapsing made it vanish at once.
+                                                // doesn't collapse вЂ” collapsing made it vanish at once.
                                                 .height(bottomInset + if (showRail) 0.dp else if (slimNav) SlimNavBarHeight else NavigationBarHeight)
                                                 // Use graphicsLayer instead of offset to avoid recomposition
                                                 // graphicsLayer runs during draw phase, not composition phase
@@ -1409,74 +1408,11 @@ class MainActivity : ComponentActivity() {
                                             NavigationTab.LIBRARY -> Screens.Library
                                             else -> Screens.Home
                                         }.route,
-                                    // Enter Transition - smoother with smaller offset and longer duration
-                                    enterTransition = {
-                                        val currentRouteIndex =
-                                            navigationItems.indexOfFirst {
-                                                it.route == targetState.destination.route
-                                            }
-                                        val previousRouteIndex =
-                                            navigationItems.indexOfFirst {
-                                                it.route == initialState.destination.route
-                                            }
-
-                                        if (currentRouteIndex == -1 || currentRouteIndex > previousRouteIndex) {
-                                            slideInHorizontally(tween(200)) { it / 8 } + fadeIn(tween(200))
-                                        } else {
-                                            slideInHorizontally(tween(200)) { -it / 8 } + fadeIn(tween(200))
-                                        }
-                                    },
-                                    // Exit Transition - smoother with smaller offset and longer duration
-                                    exitTransition = {
-                                        val currentRouteIndex =
-                                            navigationItems.indexOfFirst {
-                                                it.route == initialState.destination.route
-                                            }
-                                        val targetRouteIndex =
-                                            navigationItems.indexOfFirst {
-                                                it.route == targetState.destination.route
-                                            }
-
-                                        if (targetRouteIndex == -1 || targetRouteIndex > currentRouteIndex) {
-                                            slideOutHorizontally(tween(200)) { -it / 8 } + fadeOut(tween(200))
-                                        } else {
-                                            slideOutHorizontally(tween(200)) { it / 8 } + fadeOut(tween(200))
-                                        }
-                                    },
-                                    // Pop Enter Transition - smoother with smaller offset and longer duration
-                                    popEnterTransition = {
-                                        val currentRouteIndex =
-                                            navigationItems.indexOfFirst {
-                                                it.route == targetState.destination.route
-                                            }
-                                        val previousRouteIndex =
-                                            navigationItems.indexOfFirst {
-                                                it.route == initialState.destination.route
-                                            }
-
-                                        if (previousRouteIndex != -1 && previousRouteIndex < currentRouteIndex) {
-                                            slideInHorizontally(tween(200)) { it / 8 } + fadeIn(tween(200))
-                                        } else {
-                                            slideInHorizontally(tween(200)) { -it / 8 } + fadeIn(tween(200))
-                                        }
-                                    },
-                                    // Pop Exit Transition - smoother with smaller offset and longer duration
-                                    popExitTransition = {
-                                        val currentRouteIndex =
-                                            navigationItems.indexOfFirst {
-                                                it.route == initialState.destination.route
-                                            }
-                                        val targetRouteIndex =
-                                            navigationItems.indexOfFirst {
-                                                it.route == targetState.destination.route
-                                            }
-
-                                        if (currentRouteIndex != -1 && currentRouteIndex < targetRouteIndex) {
-                                            slideOutHorizontally(tween(200)) { -it / 8 } + fadeOut(tween(200))
-                                        } else {
-                                            slideOutHorizontally(tween(200)) { it / 8 } + fadeOut(tween(200))
-                                        }
-                                    },
+                                    // Fade without sliding two full, image-heavy lists on every frame.
+                                    enterTransition = { fadeIn(tween(140)) },
+                                    exitTransition = { fadeOut(tween(100)) },
+                                    popEnterTransition = { fadeIn(tween(140)) },
+                                    popExitTransition = { fadeOut(tween(100)) },
                                     modifier = Modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
                                 ) {
                                     navigationBuilder(
@@ -1583,7 +1519,7 @@ class MainActivity : ComponentActivity() {
                     val routeOwnsTopRight = currentRoute?.let { r ->
                         topRightActionRoutePrefixes.any { r == it || r.startsWith(it) }
                     } ?: true
-                    // P13: Home shortcut temporarily disabled per user request — it was overlapping
+                    // P13: Home shortcut temporarily disabled per user request вЂ” it was overlapping
                     // other top-right interface elements. Kept behind `false` so it can be restored.
                     @Suppress("KotlinConstantConditions")
                     if (false && !shouldShowNavigationBar && !playerBottomSheetState.isExpanded && !routeOwnsTopRight) {
@@ -1734,7 +1670,7 @@ class MainActivity : ComponentActivity() {
             runCatching { navController.navigate(route) }
             return
         }
-        // Shared text ("Artist — Title" and a link on the next line) carries the link somewhere inside.
+        // Shared text ("Artist вЂ” Title" and a link on the next line) carries the link somewhere inside.
         val uri = intent.data
             ?: intent.extras?.getString(Intent.EXTRA_TEXT)?.let { text ->
                 (Regex("https?://\\S+").find(text)?.value ?: text).toUri()
@@ -1745,14 +1681,14 @@ class MainActivity : ComponentActivity() {
         val coroutineScope = lifecycle.coroutineScope
 
         // A friend's invite link (drxwnify.pages.dev/add/<npub> or drxwnify://add/<npub>): open
-        // Together → Friends, where it asks "accept / cancel".
+        // Together в†’ Friends, where it asks "accept / cancel".
         com.metrolist.music.friends.FriendsHub.parseInvite(uri)?.let { invite ->
             com.metrolist.music.friends.FriendsHub.openInvite(invite)
             runCatching { navController.navigate("friends") { launchSingleTop = true } }
             return
         }
 
-        // A Drxwnify link (drxwnify.pages.dev/album/…, drxwnify://track/…) or a Spotify one.
+        // A Drxwnify link (drxwnify.pages.dev/album/вЂ¦, drxwnify://track/вЂ¦) or a Spotify one.
         com.metrolist.music.utils.AppLinks.parse(uri)?.let { target ->
             openAppLink(target, navController)
             return

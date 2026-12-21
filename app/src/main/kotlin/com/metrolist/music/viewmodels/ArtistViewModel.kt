@@ -69,6 +69,8 @@ class ArtistViewModel @Inject constructor(
     /** Spotify id behind this profile ("spotify:<id>", "SP_<id>" or a raw Spotify id), if any. */
     val spotifyArtistId: String? = com.metrolist.music.utils.ArtistIdentity.spotifyIdOf(artistId)
 
+    private val _followAccountId = MutableStateFlow<String?>(spotifyArtistId)
+
     // The DB row for this artist. Spotify artists are keyed by spotifyId — the same row the
     // mini-player subscribe button and the player's artist links use — so subscribing here never
     // creates a bare-id "local" artist (which made the profile collapse to just the photo).
@@ -84,13 +86,23 @@ class ArtistViewModel @Inject constructor(
     val libraryArtist = artistRowFlow
         .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
-    // Combine API state with local database state - local takes precedence when not logged in
+    // Combine API state, reactive Catalog follow state, and local database state.
     val isChannelSubscribed = kotlinx.coroutines.flow.combine(
         _apiSubscribed,
         artistRowFlow,
-    ) { apiState, localArtist ->
-        val locallyBookmarked = localArtist?.artist?.bookmarkedAt != null
-        locallyBookmarked || (apiState == true)
+        kotlinx.coroutines.flow.combine(
+            _followAccountId,
+            com.metrolist.music.catalog.Catalog.artistFollowState,
+            com.metrolist.music.catalog.Catalog.state,
+        ) { followId, followMap, _ ->
+            if (followId != null && com.metrolist.music.catalog.Catalog.canWrite(followId)) {
+                followMap[followId] ?: com.metrolist.music.catalog.Catalog.cachedFollowingArtist(followId)
+            } else {
+                null
+            }
+        },
+    ) { apiState, localArtist, catalogFollow ->
+        catalogFollow ?: ((localArtist?.artist?.bookmarkedAt != null) || (apiState == true))
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val librarySongs = context.dataStore.data
         .map { (it[HideExplicitKey] ?: false) to (it[HideVideoSongsKey] ?: false) }
@@ -182,9 +194,11 @@ class ArtistViewModel @Inject constructor(
             catalogArtistId = shownId
             catalogFoundByName = known == null
             if (catalog.canWrite(accountId)) {
+                _followAccountId.value = accountId
                 launch {
                     // Two-way: an artist followed/unfollowed in the Spotify (or Yandex) app shows so here.
                     catalog.isFollowingArtist(accountId).onSuccess { following ->
+                        if (catalog.cachedFollowingArtist(accountId) != following) return@onSuccess
                         _apiSubscribed.value = following
                         val row = libraryArtist.value?.artist
                         if (!following && row?.bookmarkedAt != null && (row.spotifyId == null || row.spotifyId == id)) {
@@ -636,8 +650,16 @@ class ArtistViewModel @Inject constructor(
                 val name = catalogArtist.value?.name ?: libraryArtist.value?.artist?.name ?: artistPage?.artist?.title
                 val target = com.metrolist.music.catalog.CrossCatalog.artistForAccount(spotifyTarget, name.orEmpty(), shouldBeSubscribed)
                 if (target != null) {
+                    if (com.metrolist.music.catalog.Catalog.canWrite(target)) {
+                        _followAccountId.value = target
+                    }
                     com.metrolist.music.catalog.Catalog.setFollowingArtist(target, shouldBeSubscribed)
-                        .onFailure { Timber.w(it, "Account follow sync failed for $target") }
+                        .onFailure {
+                            Timber.w(it, "Account follow sync failed for $target")
+                            if (com.metrolist.music.catalog.Catalog.cachedFollowingArtist(target) != shouldBeSubscribed) {
+                                _apiSubscribed.value = com.metrolist.music.catalog.Catalog.cachedFollowingArtist(target)
+                            }
+                        }
                 }
             } else {
                 Timber.d("[CHANNEL_TOGGLE] Calling syncUtils.subscribeChannel($channelId, $shouldBeSubscribed)")

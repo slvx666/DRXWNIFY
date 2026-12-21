@@ -203,6 +203,51 @@ object YTPlayerUtils {
      */
     private val NORMAL_CONTENT_STREAM_START_INDEX: Int = 0
 
+    /** "VISIONOS 0.1" — one entry per client definition (ANDROID_VR comes in two versions). */
+    private fun clientKey(client: YouTubeClient) = "${client.clientName} ${client.clientVersion}"
+
+    /** The client whose address was handed out last for a video. */
+    private val servedBy = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * Clients whose addresses googlevideo stopped serving part-way (the ~1 MB preview cap), and until
+     * when they go to the back of the cascade. Since 2026-12-06 a client that used to serve whole
+     * files can start handing out previews: every YouTube track then broke off at 0:34 or 1:04, a
+     * fresh address from the same client was refused at the same byte, and after three of them the
+     * track was given up — "not found in any source" and silence. Now the client that was cut is
+     * asked last for a while and the next one serves the rest.
+     */
+    private val cutClients = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val CUT_CLIENT_COOLDOWN_MS = 6 * 60 * 60 * 1000L
+
+    private fun isCut(client: YouTubeClient): Boolean =
+        (cutClients[clientKey(client)] ?: 0L) > System.currentTimeMillis()
+
+    /**
+     * googlevideo refused the address handed out for [videoId] past its start: the client that gave
+     * it goes to the back of the cascade, and the next resolution of the video asks the others first.
+     * Returns the client that was set aside, or null when none is known.
+     */
+    fun noteAddressRefused(videoId: String): String? {
+        val key = servedBy[videoId] ?: return null
+        val wasCut = (cutClients[key] ?: 0L) > System.currentTimeMillis()
+        cutClients[key] = System.currentTimeMillis() + CUT_CLIENT_COOLDOWN_MS
+        forceRefreshForVideo(videoId)
+        if (!wasCut) {
+            com.metrolist.music.resolver.AudioDiagnostics.warn(
+                "YouTube client $key gives addresses that stop part-way — other clients first for ${CUT_CLIENT_COOLDOWN_MS / 3_600_000} h",
+            )
+        }
+        return key
+    }
+
+    /** The order the stream clients are asked in from [startIndex]: clients cut lately go last. */
+    private fun cascadeOrder(startIndex: Int): List<Int> {
+        val indices = (startIndex until STREAM_FALLBACK_CLIENTS.size).toList()
+        val (cut, fine) = indices.partition { isCut(STREAM_FALLBACK_CLIENTS[it]) }
+        return fine + cut
+    }
+
     /**
      * Privately-owned (uploaded) tracks need TVHTML5. Resolved by identity rather than by a
      * hardcoded index, which under the previous ordering happened to be 1 and would now point at
@@ -232,15 +277,17 @@ object YTPlayerUtils {
         // When true, bias format selection toward AAC (audio/mp4) instead of the default Opus
         // preference. Used by the download path so exported files need no Opus->AAC transcode.
         preferAac: Boolean = false,
+        requiredItag: Int? = null,
     ): Result<PlaybackData> {
         // The same video is often asked for twice in a row (warm-up of the next track, then its
         // playback; the version dialog, then the switch): the answer is reused while it is valid,
         // and a request already on its way is joined instead of started again.
-        val key = "$videoId|$playlistId|$audioQuality|$preferAac"
+        val metered = audioQuality == AudioQuality.AUTO && connectivityManager.isActiveNetworkMetered
+        val key = "$videoId|$playlistId|$audioQuality|$preferAac|$metered|$requiredItag"
         playbackCache[key]?.takeIf { it.validUntil > System.currentTimeMillis() }?.let { return Result.success(it.data) }
         val deferred = inflightPlayback.computeIfAbsent(key) {
             playbackScope.async {
-                resolvePlayback(videoId, playlistId, audioQuality, connectivityManager, preferAac).onSuccess { data ->
+                resolvePlayback(videoId, playlistId, audioQuality, metered, preferAac, requiredItag).onSuccess { data ->
                     val validFor = (data.streamExpiresInSeconds - PLAYBACK_CACHE_MARGIN_S).coerceAtLeast(0) * 1000L
                     if (validFor > 0) playbackCache[key] = CachedPlayback(data, System.currentTimeMillis() + validFor)
                 }
@@ -266,8 +313,9 @@ object YTPlayerUtils {
         videoId: String,
         playlistId: String?,
         audioQuality: AudioQuality,
-        connectivityManager: ConnectivityManager,
+        metered: Boolean,
         preferAac: Boolean,
+        requiredItag: Int?,
     ): Result<PlaybackData> = runCatching {
         val fx = Fix403.nextId("res")
         Timber.tag(TAG).d("=== PLAYER RESPONSE FOR PLAYBACK ===")
@@ -312,7 +360,8 @@ object YTPlayerUtils {
         // metadata client below: one after the other they cost two to three round trips before a
         // stream address even existed. It hands out plain addresses, so it needs no signature
         // timestamp either.
-        val firstStreamClient = STREAM_FALLBACK_CLIENTS[NORMAL_CONTENT_STREAM_START_INDEX]
+        val preferredOrder = cascadeOrder(NORMAL_CONTENT_STREAM_START_INDEX)
+        val firstStreamClient = STREAM_FALLBACK_CLIENTS[preferredOrder.first()]
         val firstStreamResponse = if (!firstStreamClient.useWebPoTokens && !firstStreamClient.loginRequired) {
             playbackScope.async {
                 YouTube.player(videoId, playlistId, firstStreamClient, null, null).getOrNull()
@@ -412,13 +461,25 @@ object YTPlayerUtils {
                 null
             }
         }
+        var metadataClient = MAIN_CLIENT
         var mainPlayerResponse: PlayerResponse = mainAttempt ?: run {
-            val substitute = STREAM_FALLBACK_CLIENTS.first()
-            Timber.tag(logTag).d("Using ${substitute.clientName} as metadata client")
-            (if (substitute == firstStreamClient) firstStreamResponse?.await() else null)
-                ?: YouTube.player(videoId, playlistId, substitute, signatureTimestamp.timestamp, null).getOrThrow()
+            var lastError: Throwable? = null
+            preferredOrder.firstNotNullOfOrNull { index ->
+                val client = STREAM_FALLBACK_CLIENTS[index]
+                if (client.loginRequired && !isLoggedIn && YouTube.cookie == null) return@firstNotNullOfOrNull null
+                val prefetched = if (client == firstStreamClient) firstStreamResponse?.await() else null
+                val response = prefetched ?: YouTube.player(
+                    videoId, playlistId, client, signatureTimestamp.timestamp,
+                    poToken?.playerRequestPoToken.takeIf { client.useWebPoTokens },
+                ).getOrElse { error ->
+                    if (error !is io.ktor.client.plugins.ClientRequestException) throw error
+                    lastError = error
+                    null
+                }
+                response?.also { metadataClient = client }
+            } ?: throw (lastError ?: IllegalStateException("No YouTube metadata response"))
         }
-        Fix403.i(fx, "mainClient.response", describeResponse(MAIN_CLIENT, mainPlayerResponse))
+        Fix403.i(fx, "mainClient.response", describeResponse(metadataClient, mainPlayerResponse))
 
         // Debug uploaded track response
         if (isUploadedTrack || playlistId?.contains("MLPT") == true) {
@@ -498,7 +559,8 @@ object YTPlayerUtils {
             Fix403.kv("videoId" to videoId, "tried" to cascade.size) + " :: " + cascade.joinToString(" | "),
         )
 
-        for (clientIndex in (startIndex until STREAM_FALLBACK_CLIENTS.size)) {
+        val order = cascadeOrder(startIndex)
+        for (clientIndex in order) {
             // reset for each client
             format = null
             streamUrl = null
@@ -541,7 +603,12 @@ object YTPlayerUtils {
                         "poToken" to Fix403.redact(clientPoToken),
                     ),
                 )
-                val alreadyAsked = if (client == firstStreamClient && !wasOriginallyAgeRestricted) firstStreamResponse?.await() else null
+                val alreadyAsked = when {
+                    wasOriginallyAgeRestricted -> null
+                    client == metadataClient -> mainPlayerResponse
+                    client == firstStreamClient -> firstStreamResponse?.await()
+                    else -> null
+                }
                 streamPlayerResponse = alreadyAsked ?: Fix403.trap(fx, "client.request.${client.clientName}") {
                     Fix403.timed(fx, "client.http.${client.clientName}") {
                         // .getOrNull() hides the failure; surface it before discarding it.
@@ -562,7 +629,7 @@ object YTPlayerUtils {
                 // seconds over a VPN) just to hand over addresses this client usually already gave.
                 // It is asked only when the chosen format comes without one.
                 val hasOwnAddress = !wasOriginallyAgeRestricted &&
-                    findFormat(streamPlayerResponse, audioQuality, connectivityManager, preferAac)?.url.isNullOrEmpty() == false
+                    findFormat(streamPlayerResponse, audioQuality, metered, preferAac, requiredItag)?.url.isNullOrEmpty() == false
                 val responseToUse = if (wasOriginallyAgeRestricted || hasOwnAddress) {
                     if (wasOriginallyAgeRestricted) Timber.tag(logTag).d("Skipping NewPipe for age-restricted content")
                     streamPlayerResponse
@@ -576,8 +643,9 @@ object YTPlayerUtils {
                     findFormat(
                         responseToUse,
                         audioQuality,
-                        connectivityManager,
+                        metered,
                         preferAac,
+                        requiredItag,
                     )
 
                 if (format == null) {
@@ -704,7 +772,8 @@ object YTPlayerUtils {
                 // Check if this is a privately owned track (uploaded song)
                 val isPrivatelyOwned = streamPlayerResponse.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
 
-                if (clientIndex == STREAM_FALLBACK_CLIENTS.size - 1 || isPrivatelyOwned) {
+                if (clientIndex == order.last() || isPrivatelyOwned) {
+                    servedBy[videoId] = clientKey(currentClient)
                     /** skip [validateStatus] for last client or private tracks */
                     if (isPrivatelyOwned) {
                         Timber.tag(logTag).d("Skipping validation for privately owned track: ${currentClient.clientName}")
@@ -735,6 +804,7 @@ object YTPlayerUtils {
                     validateStatus(streamUrl, format.contentLength, validationLabel)
                 }
                 if (valid) {
+                    servedBy[videoId] = clientKey(currentClient)
                     // working stream found
                     Timber.tag(logTag).d("Stream validated successfully with client: ${currentClient.clientName}")
                     // Log for release builds
@@ -870,13 +940,14 @@ object YTPlayerUtils {
     private fun findFormat(
         playerResponse: PlayerResponse,
         audioQuality: AudioQuality,
-        connectivityManager: ConnectivityManager,
+        metered: Boolean,
         preferAac: Boolean = false,
+        requiredItag: Int? = null,
     ): PlayerResponse.StreamingData.Format? {
-        Timber.tag(logTag).d("Finding format with audioQuality: $audioQuality, network metered: ${connectivityManager.isActiveNetworkMetered}, preferAac: $preferAac")
+        Timber.tag(logTag).d("Finding format with audioQuality: $audioQuality, network metered: $metered, preferAac: $preferAac")
 
         val candidates = playerResponse.streamingData?.adaptiveFormats
-            ?.filter { it.isAudio && it.isOriginal }
+            ?.filter { it.isAudio && it.isOriginal && (requiredItag == null || it.itag == requiredItag) }
             .orEmpty()
 
         // Codec preference, worth a little but never enough to beat a real quality difference.
@@ -890,9 +961,11 @@ object YTPlayerUtils {
         val format = when {
             candidates.isEmpty() -> null
 
-            // Only an explicit "Low" ever picks a small stream. "Auto" takes the best one there is,
-            // metered network or not: a weak connection is not a reason to serve ~57 kbps audio.
             audioQuality == AudioQuality.LOW -> candidates.minByOrNull { it.bitrate - codecBonus(it) }
+
+            audioQuality == AudioQuality.AUTO && metered ->
+                candidates.filter { it.bitrate <= 128_000 }.maxByOrNull { it.bitrate + codecBonus(it) }
+                    ?: candidates.minByOrNull { it.bitrate }
 
             else -> candidates.maxByOrNull { it.bitrate + codecBonus(it) }
         }

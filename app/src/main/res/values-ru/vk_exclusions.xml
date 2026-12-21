@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vk_exclusions_title">Исключения ВКонтакте</string>
+    <string name="vk_exclusions_description">Снятые лайки не вернутся при синхронизации и переносе на ПК</string>
+    <string name="vk_exclusions_empty">Исключённых треков нет</string>
+    <string name="vk_exclusions_restore">Разрешить</string>
+    <string name="vk_exclusions_restore_semantics">Разрешить при следующей синхронизации</string>
+    <string name="vk_exclusions_close">Закрыть</string>
+    <string name="vk_account_unverified">Не удалось проверить аккаунт ВКонтакте. Проверьте подключение и повторите вход.</string>
+</resources>

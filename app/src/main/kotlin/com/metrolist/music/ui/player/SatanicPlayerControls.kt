@@ -306,7 +306,7 @@ fun SatanicPlayerControls(
             IconButton(
                 onClick = onToggleShuffle,
                 enabled = !isListenTogetherGuest,
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.weight(52f, fill = false).size(52.dp),
             ) {
                 Icon(
                     painter = androidx.compose.ui.res.painterResource(R.drawable.shuffle),
@@ -318,7 +318,7 @@ fun SatanicPlayerControls(
 
             // Previous Button with control_button_frame.png
             Box(
-                modifier = Modifier.size(68.dp),
+                modifier = Modifier.weight(68f, fill = false).size(68.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (controlButtonFrame != null) {
@@ -346,7 +346,7 @@ fun SatanicPlayerControls(
 
             // Play/Pause Button with play_button_frame.png
             Box(
-                modifier = Modifier.size(92.dp),
+                modifier = Modifier.weight(92f, fill = false).size(92.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (playButtonFrame != null) {
@@ -375,7 +375,7 @@ fun SatanicPlayerControls(
 
             // Next Button with control_button_frame.png
             Box(
-                modifier = Modifier.size(68.dp),
+                modifier = Modifier.weight(68f, fill = false).size(68.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (controlButtonFrame != null) {
@@ -405,7 +405,7 @@ fun SatanicPlayerControls(
             IconButton(
                 onClick = onToggleRepeat,
                 enabled = !isListenTogetherGuest,
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.weight(52f, fill = false).size(52.dp),
             ) {
                 Icon(
                     painter = androidx.compose.ui.res.painterResource(

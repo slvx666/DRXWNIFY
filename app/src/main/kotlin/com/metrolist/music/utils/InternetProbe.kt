@@ -5,11 +5,11 @@
 
 package com.metrolist.music.utils
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.channels.Channel
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -45,18 +45,30 @@ object InternetProbe {
 
     suspend fun isOnline(): Boolean {
         last?.let { (at, online) -> if (System.currentTimeMillis() - at < REMEMBER_MS) return online }
-        val online = withContext(Dispatchers.IO) {
-            coroutineScope {
-                PROBES.map { url ->
-                    async {
-                        runCatching {
-                            client.newCall(Request.Builder().url(url).head().build()).execute().use { true }
-                        }.getOrDefault(false)
-                    }
-                }.awaitAll().any { it }
+        // A single response proves connectivity. Never wait for a blocked probe host.
+        val results = Channel<Boolean>(PROBES.size)
+        val calls = PROBES.map { client.newCall(Request.Builder().url(it).head().build()) }
+        val callback = object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                results.trySend(false)
             }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.close()
+                results.trySend(true)
+            }
+        }
+        val online = try {
+            calls.forEach { it.enqueue(callback) }
+            firstSuccessfulProbe(results, calls.size)
+        } finally {
+            results.close()
+            calls.forEach { it.cancel() }
         }
         last = System.currentTimeMillis() to online
         return online
     }
 }
+
+internal suspend fun firstSuccessfulProbe(results: Channel<Boolean>, count: Int): Boolean =
+    (0 until count).any { results.receive() }

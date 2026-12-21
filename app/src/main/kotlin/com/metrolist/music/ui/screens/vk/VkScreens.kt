@@ -163,7 +163,10 @@ fun VkTrackRow(
         },
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .combinedClickable(
+                onClick = { if (selected != null || !com.metrolist.music.playback.BlockedTracks.isBlocked(SourceSearch.mediaIdOf(match))) onClick() },
+                onLongClick = onLongClick,
+            ),
     ) }
 }
 
@@ -295,11 +298,11 @@ fun VkPlaylistScreen(
     val downloads by downloadUtil.visibleDownloads.collectAsState()
     val exported by com.metrolist.music.utils.DownloadExportState.exported.collectAsState()
 
-    // A VK album that is open: a track of it queued by hand goes on with the album afterwards.
+    // A manually queued VK track continues its original playlist or album.
     val openTracks by androidx.compose.runtime.rememberUpdatedState(tracks)
-    androidx.compose.runtime.DisposableEffect(playlist?.isAlbum) {
+    androidx.compose.runtime.DisposableEffect(playlist?.key) {
         val token = Any()
-        if (playlist?.isAlbum == true) {
+        if (playlist != null) {
             com.metrolist.music.playback.OpenAlbum.open(token) { mediaId ->
                 val list = openTracks
                 val index = list.indexOfFirst { SourceSearch.mediaIdOf(it) == mediaId }
@@ -417,6 +420,12 @@ fun VkPlaylistScreen(
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = playlist.artist,
+                                modifier = if (playlist.isAlbum && tracks.isNotEmpty()) {
+                                    Modifier.clickable {
+                                        val first = tracks.first()
+                                        navController.navigate(vkGoRoute(true, first.trackId, first.title, playlist.artist))
+                                    }
+                                } else Modifier,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -430,6 +439,7 @@ fun VkPlaylistScreen(
                                 stringResource(if (playlist.isAlbum) R.string.release_type_album else R.string.release_type_playlist),
                                 playlist.year?.toString(),
                                 tracks.size.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.n_song, it, it) },
+                                remember(tracks) { tracks.sumOf { it.durationMs ?: 0L } }.takeIf { it > 0 }?.let { makeTimeString(it) },
                             ).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

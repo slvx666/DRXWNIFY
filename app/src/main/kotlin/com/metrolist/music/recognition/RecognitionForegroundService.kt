@@ -227,7 +227,8 @@ class RecognitionForegroundService : Service() {
         actionTitle: String?,
     ) =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_widget_mic)
+            .setSmallIcon(R.drawable.ic_stat_dx)
+            .also { com.metrolist.music.utils.NotificationBranding.brand(it, this, withLogo = false) }
             .setContentTitle(title)
             .setContentText(contentText)
             .setPriority(NotificationCompat.PRIORITY_LOW)

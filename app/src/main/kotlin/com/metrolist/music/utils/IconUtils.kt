@@ -19,13 +19,12 @@ import kotlinx.coroutines.runBlocking
 enum class AppIcon(val nameRes: Int, val previewRes: Int, val alias: String?) {
     CLASSIC(R.string.app_icon_classic, R.mipmap.ic_launcher_foreground, null),
     GRUVBOX(R.string.app_theme_gruvbox, R.mipmap.ic_launcher_gruvbox_foreground, "com.metrolist.music.MainActivityGruvbox"),
-    LINUX(R.string.app_theme_linux, R.mipmap.ic_launcher_linux_foreground, "com.metrolist.music.MainActivityLinux"),
-    SAKURA(R.string.app_theme_sakura, R.mipmap.ic_launcher_sakura_foreground, "com.metrolist.music.MainActivitySakura"),
-    // Took the Synthwave icon's place (a saved "SYNTHWAVE" means this one, see [byName]).
-    GRAFFITI(R.string.app_icon_graffiti, R.mipmap.ic_launcher_graffiti_foreground, "com.metrolist.music.MainActivityGraffiti"),
     CATPPUCCIN(R.string.app_theme_catppuccin, R.mipmap.ic_launcher_catppuccin_foreground, "com.metrolist.music.MainActivityCatppuccin"),
     MONO(R.string.app_icon_mono, R.mipmap.ic_launcher_mono_foreground, "com.metrolist.music.MainActivityMono"),
-    PAPER(R.string.app_icon_paper, R.mipmap.ic_launcher_paper_foreground, "com.metrolist.music.MainActivityPaper"),
+    LILAC(R.string.app_icon_lilac, R.mipmap.ic_launcher_lilac_foreground, "com.metrolist.music.MainActivityLilac"),
+    CORAL(R.string.app_icon_coral, R.mipmap.ic_launcher_coral_foreground, "com.metrolist.music.MainActivityCoral"),
+    NEON(R.string.app_icon_neon, R.mipmap.ic_launcher_neon_foreground, "com.metrolist.music.MainActivityNeon"),
+    BLOOD(R.string.app_icon_blood, R.mipmap.ic_launcher_blood_foreground, "com.metrolist.music.MainActivityBlood"),
 }
 
 object IconUtils {
@@ -53,9 +52,9 @@ object IconUtils {
         runCatching {
             val prefs = runBlocking { context.dataStore.data.first() }
             val icon = byName(prefs[AppIconKey]) ?: AppIcon.CLASSIC
-            // The retired Synthwave icon: saved under its new name, so the picker marks it.
+            // The retired Synthwave icon: now the classic one.
             if (prefs[AppIconKey] == "SYNTHWAVE") {
-                runBlocking { context.dataStore.edit { it[AppIconKey] = AppIcon.GRAFFITI.name } }
+                runBlocking { context.dataStore.edit { it[AppIconKey] = AppIcon.CLASSIC.name } }
             }
             val target = icon.alias ?: if (prefs[EnableDynamicIconKey] != false) DYNAMIC else STATIC
             val pm = context.packageManager
@@ -73,9 +72,9 @@ object IconUtils {
             ?.let(::byName)
             ?: AppIcon.CLASSIC
 
-    /** The saved icon; the retired Synthwave icon is the graffiti one now. */
+    /** The saved icon; a retired one (Synthwave, Linux, Sakura, Paper, Graffiti) falls back to the classic. */
     fun byName(name: String?): AppIcon? =
-        if (name == "SYNTHWAVE") AppIcon.GRAFFITI else AppIcon.entries.firstOrNull { it.name == name }
+        if (name == "SYNTHWAVE") AppIcon.CLASSIC else AppIcon.entries.firstOrNull { it.name == name }
 
     private fun apply(context: Context, target: String) {
         val pm = context.packageManager

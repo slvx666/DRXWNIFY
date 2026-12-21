@@ -15,6 +15,7 @@ import com.metrolist.music.constants.SongSortDescendingKey
 import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.filterExplicit
 import com.metrolist.music.extensions.filterVideoSongs
 import com.metrolist.music.extensions.toEnum
@@ -52,7 +53,7 @@ constructor(
     val isRefreshing = _isRefreshing.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val likedSongs =
+    val likedSongs: kotlinx.coroutines.flow.StateFlow<List<Song>?> =
         context.dataStore.data
             .map {
                 Triple(
@@ -86,10 +87,10 @@ constructor(
                     "uploaded" -> database.uploadedSongs(sortType, descending)
                         .map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
 
-                    else -> kotlinx.coroutines.flow.flowOf(emptyList())
+                    else -> kotlinx.coroutines.flow.flowOf(emptyList<Song>())
                 }
             }
-            .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Lazily, emptyList())
+            .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Lazily, null)
 
     /**
      * Of the liked songs, those kept in the app alone (a YouTube, VK… track the account's catalog
@@ -103,10 +104,18 @@ constructor(
             .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Lazily, emptySet())
 
     fun syncLikedSongs() {
-        viewModelScope.launch(Dispatchers.IO) {
-            syncUtils.syncLikedSongs()
-            syncUtils.syncSpotifyLikedSongs()
+        val account = com.metrolist.music.catalog.Catalog.source
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(openedLikes) {
+            if (openedLikes[account]?.let { now - it < 60_000L } == true) return
+            openedLikes[account] = now
         }
+        syncUtils.syncLikedSongs()
+        syncUtils.syncSpotifyLikedSongs()
+    }
+
+    private companion object {
+        val openedLikes = mutableMapOf<com.metrolist.music.constants.MetadataSource?, Long>()
     }
 
     fun syncUploadedSongs() {

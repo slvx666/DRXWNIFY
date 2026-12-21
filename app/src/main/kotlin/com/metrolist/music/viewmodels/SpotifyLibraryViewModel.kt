@@ -20,9 +20,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -115,7 +117,8 @@ class SpotifyLibraryViewModel @Inject constructor(
                         totalCount = playlist.songCount,
                     )
                 }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
      * Without a music account the same library shows what is saved in the app itself: liked songs,
@@ -123,6 +126,15 @@ class SpotifyLibraryViewModel @Inject constructor(
      * shows what the account's catalog doesn't have (see [com.metrolist.music.catalog.CrossCatalog]):
      * the app's liked songs when some of them are missing there, and such artists, marked so.
      */
+    private fun appLikes(count: Int) = SpotifyLibraryEntry(
+        kind = SpotifyLibraryEntry.Kind.LIKED_SONGS,
+        id = "app_liked",
+        uri = APP_LIKED_URI,
+        name = likedSongsTitle,
+        totalCount = count,
+        pinned = true,
+    )
+
     private val appCollection: StateFlow<List<SpotifyLibraryEntry>> =
         combine(
             Catalog.state,
@@ -135,16 +147,7 @@ class SpotifyLibraryViewModel @Inject constructor(
         ) { catalog, likedCount, albums, artists, missing ->
             if (catalog.isActive) return@combine notInAccount(catalog.source, likedCount, artists, missing)
             buildList {
-                add(
-                    SpotifyLibraryEntry(
-                        kind = SpotifyLibraryEntry.Kind.LIKED_SONGS,
-                        id = "liked",
-                        uri = APP_LIKED_URI,
-                        name = likedSongsTitle,
-                        totalCount = likedCount,
-                        pinned = true,
-                    ),
-                )
+                add(appLikes(likedCount))
                 albums.forEach { album ->
                     add(
                         SpotifyLibraryEntry(
@@ -172,7 +175,8 @@ class SpotifyLibraryViewModel @Inject constructor(
                     )
                 }
             }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, listOf(appLikes(0)))
 
     /**
      * With an account: every like made in the app ("All liked songs", the account's own list comes
@@ -199,18 +203,7 @@ class SpotifyLibraryViewModel @Inject constructor(
         return buildList {
             // Every heart, on the account or not: with Spotify the only liked list, with Yandex Music
             // beside the account's own (asked for on 2026-11-04).
-            if (likedCount > 0) {
-                add(
-                    SpotifyLibraryEntry(
-                        kind = SpotifyLibraryEntry.Kind.LIKED_SONGS,
-                        id = "app_liked",
-                        uri = APP_LIKED_URI,
-                        name = context.getString(com.metrolist.music.R.string.liked_songs),
-                        totalCount = likedCount,
-                        pinned = true,
-                    ),
-                )
-            }
+            add(appLikes(likedCount))
             missingArtists.forEach { artist ->
                 add(
                     SpotifyLibraryEntry(
@@ -271,23 +264,39 @@ class SpotifyLibraryViewModel @Inject constructor(
             // The Year order belongs to Albums; elsewhere the list keeps the usual recents order.
             val effective = if (s == Sort.YEAR && f != Filter.ALBUMS) Sort.RECENTS else s
             applySort(own, withYears, effective, reversed)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, listOf(appLikes(0)))
 
     /** Whether the Year order is in effect (it is offered on Albums only). */
     val yearSortActive: StateFlow<Boolean> =
         combine(_sort, _filter) { s, f -> s == Sort.YEAR && f == Filter.ALBUMS }
+            .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** The years the user's albums come from, newest first: the choices of the year filter. */
     val availableYears: StateFlow<List<Int>> =
         combine(unfilteredEntries, yearSortActive) { list, active ->
             if (!active) emptyList() else list.mapNotNull { it.year }.distinct().sortedDescending()
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * Albums show albums and EPs, not singles (owner, 2026-12-08): a release the service calls a
+     * single is left out, and so is one that says it has fewer than [MIN_ALBUM_TRACKS] tracks
+     * (services without release types: VK, YouTube Music).
+     */
+    private fun isAlbumSized(e: SpotifyLibraryEntry): Boolean {
+        if (e.kind != SpotifyLibraryEntry.Kind.ALBUM) return true
+        if (e.albumType == "single") return false
+        return e.totalCount <= 0 || e.totalCount >= MIN_ALBUM_TRACKS
+    }
 
     val entries: StateFlow<List<SpotifyLibraryEntry>> =
-        combine(unfilteredEntries, yearSortActive, _yearFilter) { list, active, year ->
-            if (!active || year == null) list else list.filter { it.year == year }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        combine(unfilteredEntries, yearSortActive, _yearFilter, _filter) { list, active, year, f ->
+            val byYear = if (!active || year == null) list else list.filter { it.year == year }
+            if (f != Filter.ALBUMS) byYear else byYear.filter(::isAlbumSized)
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, listOf(appLikes(0)))
 
     fun setYearFilter(year: Int?) {
         _yearFilter.value = year
@@ -349,7 +358,11 @@ class SpotifyLibraryViewModel @Inject constructor(
         com.metrolist.music.catalog.LikedSongsSync.start(delayMs = 3_000L)
         // The Year order on Albums: the years the library didn't bring are read in the background.
         viewModelScope.launch {
-            combine(yearSortActive, unfilteredEntries.map { it.size }, ::Pair).collect { (active, _) ->
+            combine(
+                yearSortActive,
+                unfilteredEntries.map { it.size }.distinctUntilChanged(),
+                ::Pair,
+            ).distinctUntilChanged().collect { (active, _) ->
                 if (active) fillYears() else _yearFilter.value = null
             }
         }
@@ -436,8 +449,8 @@ class SpotifyLibraryViewModel @Inject constructor(
                 while (offset < MAX_ITEMS) {
                     val page = Catalog.myLibraryOf(source, filter = f.gql, limit = PAGE, offset = offset).getOrElse {
                         Timber.w(it, "SpotifyLibrary: page failed (filter=$f offset=$offset)")
-                        null
-                    } ?: break
+                        return@launch
+                    }
                     all += page.items
                     offset += PAGE
                     if (page.items.isEmpty() || offset >= page.total) break
@@ -486,7 +499,9 @@ class SpotifyLibraryViewModel @Inject constructor(
     ): List<SpotifyLibraryEntry> {
         // Pinned items always stay on top, in the account's order.
         val (pinned, rest) = list.partition { it.pinned }
-        val collator = java.text.Collator.getInstance().apply { strength = java.text.Collator.PRIMARY }
+        val collator by lazy(LazyThreadSafetyMode.NONE) {
+            java.text.Collator.getInstance().apply { strength = java.text.Collator.PRIMARY }
+        }
         val sorted = when (s) {
             // What was opened or played here most recently first; the rest in the account's own
             // order (its recently played / added), the app's playlists leading that part.
@@ -541,6 +556,9 @@ class SpotifyLibraryViewModel @Inject constructor(
         const val APP_LIKED_URI = "meld:liked"
         const val APP_ALBUM_URI_PREFIX = "meld:album:"
         const val APP_ARTIST_URI_PREFIX = "meld:artist:"
+
+        /** The fewest tracks a release in the Albums filter has (fewer: a single, left out). */
+        const val MIN_ALBUM_TRACKS = 3
 
         private const val PAGE = 50
         private const val MAX_ITEMS = 1000

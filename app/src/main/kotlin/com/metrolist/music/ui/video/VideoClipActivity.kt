@@ -277,7 +277,7 @@ class VideoClipActivity : ComponentActivity() {
                 // address of the same stream when the old one is spent mid-watch.
                 val http = YoutubeResumingDataSource.Factory(
                     OkHttpDataSource.Factory(VideoClipDownloader.http),
-                    freshAddress = { _, old -> VideoClipDownloader.freshAddress(id, maxHeight, old) },
+                    freshAddress = { _, old, _ -> VideoClipDownloader.freshAddress(id, maxHeight, old) },
                 )
                 // What was watched stays in a small cache, kept by video and stream (the address
                 // changes every time): opening the clip again plays from it instead of reloading.

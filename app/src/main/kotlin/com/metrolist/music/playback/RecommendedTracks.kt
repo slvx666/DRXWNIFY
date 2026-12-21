@@ -9,10 +9,10 @@ import androidx.media3.common.MediaItem
 
 /**
  * Queue items the app picked by itself (radio after an album, "For you", similar artists) rather
- * than the user. Such a track is not let in when its audio is below [MIN_KBPS]: a 63 kbps VK rip
- * in the middle of a radio is worse than the next song.
+ * than the user. Kept separately so queue and listening history can treat recommendations as such.
  */
 object RecommendedTracks {
+    /** Bitrate threshold used by the quality badge, not a condition for playback. */
     const val MIN_KBPS = 120
 
     private const val MAX_REMEMBERED = 4_000
@@ -35,7 +35,4 @@ object RecommendedTracks {
 
     fun isRecommended(mediaId: String): Boolean = synchronized(ids) { mediaId in ids }
 
-    /** True when [mediaId] was recommended and its known bitrate ([bitrateBps], > 0) is too low. */
-    fun tooLow(mediaId: String, bitrateBps: Int): Boolean =
-        bitrateBps in 1 until MIN_KBPS * 1000 && isRecommended(mediaId)
 }

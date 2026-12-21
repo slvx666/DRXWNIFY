@@ -278,85 +278,77 @@ fun PlayerMenu(
     val spotifyMapper = remember { SpotifyYouTubeMapper(database) }
 
     val playNextTrack: () -> Unit = {
-        onDismiss()
         coroutineScope.launch {
-            if (albumQueue != null) {
-                playerConnection.service.addAlbumFromTrack(albumQueue(), playNext = true)
-                Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
-            } else if (spotifyTrack != null) {
-                val item = withContext(Dispatchers.IO) {
-                    spotifyMapper.resolveToMediaItem(spotifyTrack)
-                }
-                if (item != null) {
-                    playerConnection.playNext(item)
+            try {
+                if (albumQueue != null) {
+                    playerConnection.service.addAlbumFromTrack(albumQueue(), playNext = true)
                     Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, context.getString(R.string.spotify_no_tracks), Toast.LENGTH_SHORT).show()
-                }
-            } else if (mediaMetadata.id.isSpotifyId()) {
-                val sid = mediaMetadata.id.stripSpotifyPrefix()
-                val spTrack = withContext(Dispatchers.IO) {
-                    com.metrolist.music.catalog.Catalog.getTrack(sid).getOrNull()
-                }
-                if (spTrack != null) {
-                    val item = withContext(Dispatchers.IO) {
-                        spotifyMapper.resolveToMediaItem(spTrack)
+                } else if (spotifyTrack != null) {
+                    playerConnection.playNext(spotifyMapper.quickMetadata(spotifyTrack).toMediaItem())
+                    Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
+                } else if (mediaMetadata.id.isSpotifyId()) {
+                    val sid = mediaMetadata.id.stripSpotifyPrefix()
+                    val spTrack = withContext(Dispatchers.IO) {
+                        com.metrolist.music.catalog.Catalog.getTrack(sid).getOrNull()
                     }
-                    if (item != null) {
-                        playerConnection.playNext(item)
-                        Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
+                    if (spTrack != null) {
+                        val item = withContext(Dispatchers.IO) {
+                            spotifyMapper.resolveToMediaItem(spTrack)
+                        }
+                        if (item != null) {
+                            playerConnection.playNext(item)
+                            Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, context.getString(R.string.spotify_no_tracks), Toast.LENGTH_SHORT).show()
+                        }
                     } else {
-                        Toast.makeText(context, context.getString(R.string.spotify_no_tracks), Toast.LENGTH_SHORT).show()
+                        playerConnection.playNext(mediaMetadata.toMediaItem())
+                        Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
                     }
                 } else {
                     playerConnection.playNext(mediaMetadata.toMediaItem())
                     Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
                 }
-            } else {
-                playerConnection.playNext(mediaMetadata.toMediaItem())
-                Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
+            } finally {
+                onDismiss()
             }
         }
     }
 
     val addToQueueTrack: () -> Unit = {
-        onDismiss()
         coroutineScope.launch {
-            if (albumQueue != null) {
-                playerConnection.service.addAlbumFromTrack(albumQueue())
-                Toast.makeText(context, context.getString(R.string.added_to_queue), Toast.LENGTH_SHORT).show()
-            } else if (spotifyTrack != null) {
-                val item = withContext(Dispatchers.IO) {
-                    spotifyMapper.resolveToMediaItem(spotifyTrack)
-                }
-                if (item != null) {
-                    playerConnection.addToQueue(item)
+            try {
+                if (albumQueue != null) {
+                    playerConnection.service.addAlbumFromTrack(albumQueue())
                     Toast.makeText(context, context.getString(R.string.added_to_queue), Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, context.getString(R.string.spotify_no_tracks), Toast.LENGTH_SHORT).show()
-                }
-            } else if (mediaMetadata.id.isSpotifyId()) {
-                val sid = mediaMetadata.id.stripSpotifyPrefix()
-                val spTrack = withContext(Dispatchers.IO) {
-                    com.metrolist.music.catalog.Catalog.getTrack(sid).getOrNull()
-                }
-                if (spTrack != null) {
-                    val item = withContext(Dispatchers.IO) {
-                        spotifyMapper.resolveToMediaItem(spTrack)
+                } else if (spotifyTrack != null) {
+                    playerConnection.addToQueue(spotifyMapper.quickMetadata(spotifyTrack).toMediaItem())
+                    Toast.makeText(context, context.getString(R.string.added_to_queue), Toast.LENGTH_SHORT).show()
+                } else if (mediaMetadata.id.isSpotifyId()) {
+                    val sid = mediaMetadata.id.stripSpotifyPrefix()
+                    val spTrack = withContext(Dispatchers.IO) {
+                        com.metrolist.music.catalog.Catalog.getTrack(sid).getOrNull()
                     }
-                    if (item != null) {
-                        playerConnection.addToQueue(item)
-                        Toast.makeText(context, context.getString(R.string.added_to_queue), Toast.LENGTH_SHORT).show()
+                    if (spTrack != null) {
+                        val item = withContext(Dispatchers.IO) {
+                            spotifyMapper.resolveToMediaItem(spTrack)
+                        }
+                        if (item != null) {
+                            playerConnection.addToQueue(item)
+                            Toast.makeText(context, context.getString(R.string.added_to_queue), Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, context.getString(R.string.spotify_no_tracks), Toast.LENGTH_SHORT).show()
+                        }
                     } else {
-                        Toast.makeText(context, context.getString(R.string.spotify_no_tracks), Toast.LENGTH_SHORT).show()
+                        playerConnection.addToQueue(mediaMetadata.toMediaItem())
+                        Toast.makeText(context, context.getString(R.string.added_to_queue), Toast.LENGTH_SHORT).show()
                     }
                 } else {
                     playerConnection.addToQueue(mediaMetadata.toMediaItem())
                     Toast.makeText(context, context.getString(R.string.added_to_queue), Toast.LENGTH_SHORT).show()
                 }
-            } else {
-                playerConnection.addToQueue(mediaMetadata.toMediaItem())
-                Toast.makeText(context, context.getString(R.string.added_to_queue), Toast.LENGTH_SHORT).show()
+            } finally {
+                onDismiss()
             }
         }
     }
@@ -589,7 +581,8 @@ fun PlayerMenu(
         bitrate = trackFormat?.bitrate,
     )
 
-    val headerCatalogId = spotifyTrack?.id ?: recoveredSpotifyTrack?.id
+    val headerCatalogId = spotifyTrack?.id
+        ?: recoveredSpotifyTrack?.id
     val headerLiked = com.metrolist.music.playback.rememberTrackLiked(database, mediaMetadata.id, headerCatalogId)
     val headerLikeSyncs = com.metrolist.music.playback.rememberLikeSyncs(database, mediaMetadata.id, headerCatalogId)
     // Where the like goes besides the app: the account that owns the track, or VK for a VK track.
@@ -651,8 +644,7 @@ fun PlayerMenu(
                     }
                     IconButton(
                         onClick = {
-                            // The heart flips now; the account is told in the background.
-                            headerCatalogId?.let { com.metrolist.music.playback.SpotifyLikeCache.setLiked(it, !headerLiked) }
+                            // MusicService resolves exact ownership and matching liked version before updating the cache.
                             playerConnection.service.setTrackLiked(mediaMetadata, !headerLiked)
                         },
                     ) {
@@ -814,7 +806,6 @@ fun PlayerMenu(
                                         )
                                     },
                                     onClick = {
-                                        headerCatalogId?.let { com.metrolist.music.playback.SpotifyLikeCache.setLiked(it, !headerLiked) }
                                         playerConnection.service.setTrackLiked(mediaMetadata, !headerLiked)
                                         onDismiss()
                                     },

@@ -191,7 +191,8 @@ object ConcertAlerts {
         )
         val style = NotificationCompat.InboxStyle().also { s -> list.take(6).forEach { s.addLine(line(it)) } }
         val n = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.calendar_month)
+            .setSmallIcon(R.drawable.ic_stat_dx)
+            .also { com.metrolist.music.utils.NotificationBranding.brand(it, context) }
             .setContentTitle(title)
             .setContentText(if (list.size == 1) line(list[0]) else context.getString(R.string.concerts_notif_many, list.size))
             .setStyle(style)

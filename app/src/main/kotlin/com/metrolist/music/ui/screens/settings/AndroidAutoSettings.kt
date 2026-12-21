@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -193,76 +194,80 @@ fun AndroidAutoSettings(
             )
         )
 
+        // Each section a card like every other setting (the old bare list rows had a heavier,
+        // larger title than the rest of the settings). The list can't scroll by itself inside the
+        // page, so it is exactly as tall as its rows, measured from the first one.
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        var rowHeightPx by remember { mutableStateOf(0) }
+        val rowHeight = if (rowHeightPx > 0) with(density) { rowHeightPx.toDp() } else 96.dp
         LazyColumn(
             state = lazyListState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height((visibleSections.size * 80).dp),
+                .height(rowHeight * visibleSections.size),
             userScrollEnabled = false,
         ) {
             items(visibleSections, key = { (section, _) -> section.id }) { (section, enabled) ->
                 ReorderableItem(reorderableState, key = section.id) {
-                    PreferenceEntry(
-                        modifier = Modifier.fillMaxWidth(),
-                        icon = {
-                            Icon(
-                                painter = painterResource(
-                                    when (section) {
-                                        AndroidAutoSection.LIKED -> R.drawable.favorite
-                                        AndroidAutoSection.SONGS -> R.drawable.music_note
-                                        AndroidAutoSection.ARTISTS -> R.drawable.artist
-                                        AndroidAutoSection.ALBUMS -> R.drawable.album
-                                        AndroidAutoSection.PLAYLISTS -> R.drawable.queue_music
-                                        AndroidAutoSection.SPOTIFY_LIKED -> R.drawable.favorite
-                                        AndroidAutoSection.SPOTIFY_PLAYLISTS -> R.drawable.spotify
-                                    }
-                                ),
-                                contentDescription = null,
-                            )
-                        },
-                        title = { Text(section.label()) },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    painter = painterResource(R.drawable.drag_handle),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .longPressDraggableHandle(
-                                            onDragStarted = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            }
-                                        ),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                com.metrolist.music.ui.theme.ThemedSwitch(
-                                    checked = enabled,
-                                    onCheckedChange = { newValue ->
-                                        sections = sections.map { (s, e) ->
-                                            if (s == section) s to newValue else s to e
+                    val toggle = {
+                        sections = sections.map { (s, e) ->
+                            if (s == section) s to !e else s to e
+                        }
+                        onSectionsChange(serializeSections(sections))
+                    }
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.onSizeChanged { if (it.height > 0 && it.height != rowHeightPx) rowHeightPx = it.height },
+                    ) {
+                        Material3SettingsGroup(
+                            items = listOf(
+                                Material3SettingsItem(
+                                    icon = painterResource(
+                                        when (section) {
+                                            AndroidAutoSection.LIKED -> R.drawable.favorite
+                                            AndroidAutoSection.SONGS -> R.drawable.music_note
+                                            AndroidAutoSection.ARTISTS -> R.drawable.artist
+                                            AndroidAutoSection.ALBUMS -> R.drawable.album
+                                            AndroidAutoSection.PLAYLISTS -> R.drawable.queue_music
+                                            AndroidAutoSection.SPOTIFY_LIKED -> R.drawable.favorite
+                                            AndroidAutoSection.SPOTIFY_PLAYLISTS -> R.drawable.spotify
                                         }
-                                        onSectionsChange(serializeSections(sections))
+                                    ),
+                                    title = { Text(section.label()) },
+                                    trailingContent = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.drag_handle),
+                                                contentDescription = null,
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .longPressDraggableHandle(
+                                                        onDragStarted = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        }
+                                                    ),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Spacer(Modifier.width(12.dp))
+                                            com.metrolist.music.ui.theme.ThemedSwitch(
+                                                checked = enabled,
+                                                onCheckedChange = { toggle() },
+                                                thumbContent = {
+                                                    Icon(
+                                                        painter = painterResource(
+                                                            if (enabled) R.drawable.check else R.drawable.close
+                                                        ),
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(SwitchDefaults.IconSize),
+                                                    )
+                                                }
+                                            )
+                                        }
                                     },
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                if (enabled) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize),
-                                        )
-                                    }
+                                    onClick = toggle,
                                 )
-                            }
-                        },
-                        onClick = {
-                            sections = sections.map { (s, e) ->
-                                if (s == section) s to !e else s to e
-                            }
-                            onSectionsChange(serializeSections(sections))
-                        },
-                    )
+                            )
+                        )
+                    }
                 }
             }
         }

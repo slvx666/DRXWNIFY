@@ -10,7 +10,9 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.innertube.utils.sha1
 import com.metrolist.music.R
@@ -22,6 +24,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import com.metrolist.music.catalog.VkExclusions
 import com.metrolist.music.constants.DataSyncIdKey
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.VisitorDataKey
@@ -40,10 +43,17 @@ import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import timber.log.Timber
-import java.io.FileInputStream
-import java.io.FileOutputStream
+import java.io.File
 import java.util.zip.ZipEntry
 import javax.inject.Inject
 
@@ -72,121 +82,195 @@ data class ConvertedSongLog(
 class BackupRestoreViewModel @Inject constructor(
     val database: MusicDatabase,
 ) : ViewModel() {
-    fun backup(context: Context, uri: Uri) {
-        runCatching {
-            context.applicationContext.contentResolver.openOutputStream(uri)?.use {
-                it.buffered().zipOutputStream().use { outputStream ->
-                    (context.filesDir / "datastore" / SETTINGS_FILENAME).inputStream().buffered()
-                        .use { inputStream ->
-                            outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
-                            inputStream.copyTo(outputStream)
-                        }
-                    runBlocking(Dispatchers.IO) {
-                        database.checkpoint()
+    private val accountFiles = setOf(VkExclusions.XML, "$SAVED_TRACKS.xml", "like_owners.xml")
+
+    fun backup(context: Context, uri: Uri, onSaved: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    transferLock.withLock { writeBackup(context.applicationContext, uri) }
+                }
+            }.onSuccess {
+                if (onSaved != null) onSaved()
+                else Toast.makeText(context, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                reportException(it)
+                Toast.makeText(context, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun checkpoint() {
+        database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").use { cursor ->
+            check(cursor.moveToFirst() && cursor.getInt(0) == 0) { "Could not checkpoint the library" }
+        }
+    }
+
+    private suspend fun writeBackup(context: Context, uri: Uri) {
+        val prefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
+        val settings = context.filesDir / "datastore" / SETTINGS_FILENAME
+        BackupStaging(context.noBackupFilesDir).use { stage ->
+            // No content-provider I/O or database waits under the account lock.
+            // If a heart or an account changes while the snapshot is being made,
+            // capture it again before opening the user's destination.
+            val captured = (1..3).any {
+                val start = context.dataStore.data.first()
+                val revision = synchronized(VkExclusions) {
+                    check(!VkExclusions.restoring)
+                    settings.copyTo(stage.file(SETTINGS_FILENAME), overwrite = true)
+                    VkExclusions.openForBackup(context).use { xml ->
+                        stage.file(VkExclusions.XML).outputStream().use { xml.copyTo(it) }
                     }
-                    FileInputStream(database.openHelper.writableDatabase.path).use { inputStream ->
-                        outputStream.putNextEntry(ZipEntry(InternalDatabase.DB_NAME))
-                        inputStream.copyTo(outputStream)
+                    for (name in listOf(SAVED_TRACKS, "like_owners")) {
+                        check(context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().commit())
+                        val file = prefsDir / "$name.xml"
+                        val dest = stage.file(file.name)
+                        if (file.isFile) file.copyTo(dest, overwrite = true) else dest.delete()
                     }
-                    // Everything else the app keeps: the friends profile (its key and friends), the VK
-                    // login, widget stats, the shared-VK counter… — so a restore really is "as it was".
-                    sharedPrefsFiles(context).forEach { file ->
-                        outputStream.putNextEntry(ZipEntry(PREFS_PREFIX + file.name))
-                        file.inputStream().use { it.copyTo(outputStream) }
+                    VkExclusions.revision
+                }
+                checkpoint()
+                val db = database.openHelper.writableDatabase
+                db.beginTransactionNonExclusive()
+                try {
+                    File(checkNotNull(db.path)).copyTo(stage.file(InternalDatabase.DB_NAME), overwrite = true)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                val end = context.dataStore.data.first()
+                start[com.metrolist.music.constants.VkAccessTokenKey] == end[com.metrolist.music.constants.VkAccessTokenKey] &&
+                    start[com.metrolist.music.constants.VkUserIdKey] == end[com.metrolist.music.constants.VkUserIdKey] &&
+                    revision == VkExclusions.revision
+            }
+            check(captured) { "Account changed during backup" }
+            checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { stream ->
+                stream.buffered().zipOutputStream().use { zip ->
+                    fun put(path: String, file: File) {
+                        zip.putNextEntry(ZipEntry(path))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
                     }
-                    // The pictures of the user's own playlist covers.
-                    com.metrolist.music.utils.PlaylistCovers.allFiles(context).forEach { file ->
-                        outputStream.putNextEntry(ZipEntry(COVERS_PREFIX + file.name))
-                        file.inputStream().use { it.copyTo(outputStream) }
+                    put(SETTINGS_FILENAME, stage.file(SETTINGS_FILENAME))
+                    put(InternalDatabase.DB_NAME, stage.file(InternalDatabase.DB_NAME))
+                    for (name in accountFiles) {
+                        val file = stage.file(name)
+                        if (file.isFile) put(PREFS_PREFIX + name, file)
                     }
+                    sharedPrefsFiles(context).filter { it.name !in accountFiles }
+                        .forEach { put(PREFS_PREFIX + it.name, it) }
+                    com.metrolist.music.utils.PlaylistCovers.allFiles(context)
+                        .forEach { put(COVERS_PREFIX + it.name, it) }
                 }
             }
-        }.onSuccess {
-            Toast.makeText(context, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            reportException(it)
-            Toast.makeText(context, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Parse the staged protobuf. Editing context.dataStore after replacing its
+    // file would put the old account's cached preferences back on disk.
+    private suspend fun prepareSettings(file: File, clearAuthData: Boolean) {
+        val job = SupervisorJob()
+        try {
+            val staged = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
+            staged.data.first()
+            if (clearAuthData) staged.edit { preferences ->
+                preferences.remove(InnerTubeCookieKey)
+                preferences.remove(VisitorDataKey)
+                preferences.remove(DataSyncIdKey)
+            }
+        } finally {
+            withContext(NonCancellable) { job.cancelAndJoin() }
+        }
+    }
+
+    private fun checkDatabase(file: File, currentVersion: Int) {
+        android.database.sqlite.SQLiteDatabase.openDatabase(
+            file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+        ).use { db ->
+            check(db.version in 1..currentVersion)
+            db.rawQuery("PRAGMA quick_check(1)", null).use {
+                check(it.moveToFirst() && it.getString(0) == "ok")
+            }
+            db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('song','playlist','event')", null).use {
+                check(it.moveToFirst() && it.getInt(0) == 3)
+            }
+        }
+    }
+
+    private fun checkXml(file: File) {
+        file.inputStream().buffered().use { stream ->
+            val parser = android.util.Xml.newPullParser()
+            parser.setInput(stream, "UTF-8")
+            check(parser.nextTag() == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "map")
+            while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) Unit
         }
     }
 
     fun restore(context: Context, uri: Uri, clearAuthData: Boolean = false) {
-        runCatching {
-            Timber.tag("RESTORE").i("Starting restore from URI: $uri, clearAuthData: $clearAuthData")
-            context.applicationContext.contentResolver.openInputStream(uri)?.use { raw ->
-                raw.zipInputStream().use { inputStream ->
-                    var entry = tryOrNull { inputStream.nextEntry } // prevent ZipException
-                    var foundAny = false
-                    while (entry != null) {
-                        Timber.tag("RESTORE").i("Found zip entry: ${entry.name}")
-                        when (entry.name) {
-                            SETTINGS_FILENAME -> {
-                                Timber.tag("RESTORE").i("Restoring settings to datastore")
-                                foundAny = true
-                                (context.filesDir / "datastore" / SETTINGS_FILENAME).outputStream()
-                                    .use { outputStream ->
-                                        inputStream.copyTo(outputStream)
-                                    }
-                            }
-                            InternalDatabase.DB_NAME -> {
-                                Timber.tag("RESTORE").i("Restoring DB (entry = ${entry.name})")
-                                foundAny = true
-                                // capture path before closing DB to avoid reopening race
-                                val dbPath = database.openHelper.writableDatabase.path
-                                runBlocking(Dispatchers.IO) { database.checkpoint() }
-                                database.close()
-                                Timber.tag("RESTORE").i("Overwriting DB at path: $dbPath")
-                                FileOutputStream(dbPath).use { outputStream ->
-                                    inputStream.copyTo(outputStream)
-                                }
-                                Timber.tag("RESTORE").i("DB overwrite complete")
-                            }
-                            else -> if (entry.name.startsWith(COVERS_PREFIX) && !entry.name.contains("..")) {
-                                foundAny = true
-                                val file = java.io.File(com.metrolist.music.utils.PlaylistCovers.dir(context), entry.name.removePrefix(COVERS_PREFIX))
-                                file.outputStream().use { inputStream.copyTo(it) }
-                            } else if (entry.name.startsWith(PREFS_PREFIX) && !entry.name.contains("..")) {
-                                foundAny = true
-                                val name = entry.name.removePrefix(PREFS_PREFIX)
-                                val dir = java.io.File(context.applicationInfo.dataDir, "shared_prefs").apply { mkdirs() }
-                                java.io.File(dir, name).outputStream().use { inputStream.copyTo(it) }
-                            } else {
-                                Timber.tag("RESTORE").i("Skipping unexpected entry: ${entry.name}")
-                            }
-                        }
-                        entry = tryOrNull { inputStream.nextEntry } // prevent ZipException
-                    }
-                    if (!foundAny) {
-                        Timber.tag("RESTORE").w("No expected entries found in archive")
-                    }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    transferLock.withLock { restoreBackup(context.applicationContext, uri, clearAuthData) }
                 }
-            } ?: run {
-                Timber.tag("RESTORE").e("Could not open input stream for uri: $uri")
+            }.onFailure {
+                reportException(it)
+                Timber.tag("RESTORE").e(it, "Restore failed")
+                Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
             }
-
-            // Clear stale auth data to prevent playback issues
-            if (clearAuthData) {
-                Timber.tag("RESTORE").i("Clearing auth data to prevent stale session issues")
-                runBlocking(Dispatchers.IO) {
-                    context.dataStore.edit { preferences ->
-                        preferences.remove(InnerTubeCookieKey)
-                        preferences.remove(VisitorDataKey)
-                        preferences.remove(DataSyncIdKey)
-                    }
-                }
-            }
-
-            context.stopService(Intent(context, MusicService::class.java))
-            context.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
-            val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            }
-            context.startActivity(intent)
-            Runtime.getRuntime().exit(0)
-        }.onFailure {
-            reportException(it)
-            Timber.tag("RESTORE").e(it, "Restore failed")
-            Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private suspend fun restoreBackup(context: Context, uri: Uri, clearAuthData: Boolean) {
+        val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        BackupStaging(context.noBackupFilesDir).use { stage ->
+            val files = checkNotNull(context.contentResolver.openInputStream(uri)).use {
+                stage.unpack(it, SETTINGS_FILENAME, InternalDatabase.DB_NAME)
+            }
+            val live = database.openHelper.writableDatabase
+            val path = checkNotNull(live.path)
+            checkDatabase(files.getValue(InternalDatabase.DB_NAME), live.version)
+            prepareSettings(files.getValue(SETTINGS_FILENAME), clearAuthData)
+            val prefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
+            val targets = linkedMapOf<File, File?>()
+            for ((name, file) in files) {
+                if (name.startsWith(COVERS_PREFIX)) {
+                    targets[com.metrolist.music.utils.PlaylistCovers.dir(context) / file.name] = file
+                } else if (name.startsWith(PREFS_PREFIX)) {
+                    checkXml(file)
+                    targets[prefsDir / file.name] = file
+                }
+            }
+            // An older archive must not inherit another profile's exclusions,
+            // aliases, account attribution, stale XML recovery file or WAL.
+            for (name in accountFiles) targets[prefsDir / name] = files[PREFS_PREFIX + name]
+            for (xml in targets.keys.filter { it.parentFile == prefsDir }) {
+                targets[File(xml.path + ".bak")] = null
+            }
+            for (suffix in listOf("-wal", "-shm", "-journal")) targets[File(path + suffix)] = null
+            targets[context.filesDir / PERSISTENT_QUEUE_FILE] = null
+            targets[File(path)] = files.getValue(InternalDatabase.DB_NAME)
+            targets[context.filesDir / "datastore" / SETTINGS_FILENAME] = files.getValue(SETTINGS_FILENAME)
+            // Only now can any live file move. Leave the old profile intact on
+            // validation failures, including a bad last entry in the ZIP.
+            try {
+                stage.install(targets, before = {
+                    synchronized(VkExclusions) {
+                        VkExclusions.beginRestore()
+                        for (name in accountFiles) {
+                            check(context.getSharedPreferences(name.removeSuffix(".xml"), Context.MODE_PRIVATE).edit().commit())
+                        }
+                    }
+                    checkpoint()
+                    context.stopService(Intent(context, MusicService::class.java))
+                    database.close()
+                }, finish = { context.startActivity(intent) })
+            } catch (failure: Throwable) {
+                VkExclusions.abortRestore()
+                throw failure
+            }
+        }
+        Runtime.getRuntime().exit(0)
     }
 
     fun previewBackup(context: Context, uri: Uri): BackupPreviewInfo {
@@ -491,6 +575,9 @@ class BackupRestoreViewModel @Inject constructor(
 
     companion object {
         const val SETTINGS_FILENAME = "settings.preferences_pb"
+
+        private const val SAVED_TRACKS = "vk_saved_tracks"
+        private val transferLock = Mutex()
 
         /** The app's own SharedPreferences files inside a backup. */
         const val PREFS_PREFIX = "shared_prefs/"

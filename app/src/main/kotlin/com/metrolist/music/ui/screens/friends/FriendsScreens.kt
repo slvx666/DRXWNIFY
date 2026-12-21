@@ -64,7 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,14 +94,22 @@ import com.metrolist.music.R
 import com.metrolist.music.friends.CollabPlaylistManager
 import com.metrolist.music.friends.FriendPlayback
 import com.metrolist.music.friends.FriendsHub
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Keeps friends' updates flowing while the screen is shown. */
 @Composable
 internal fun LiveWhileShown() {
-    DisposableEffect(Unit) {
-        FriendsHub.startLive()
-        onDispose { FriendsHub.stopLive() }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            FriendsHub.startLive()
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                FriendsHub.stopLive()
+            }
+        }
     }
 }
 
@@ -160,9 +168,14 @@ private object AvatarCache {
 fun FriendAvatar(pubkey: String, name: String, avatar: String?, size: Dp, modifier: Modifier = Modifier) {
     val shape = CircleShape
     if (FriendsHub.isDeveloper(pubkey) && avatar == null) {
+        val cachedDev = AvatarCache.developer
+        if (cachedDev != null) {
+            Image(cachedDev, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier.size(size).clip(shape))
+            return
+        }
         val resources = LocalContext.current.resources
-        val developer by androidx.compose.runtime.produceState(AvatarCache.developer) {
-            if (value == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { AvatarCache.decodeDeveloper(resources) }
+        val developer by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { AvatarCache.decodeDeveloper(resources) }
         }
         val decoded = developer
         if (decoded != null) {
@@ -172,9 +185,15 @@ fun FriendAvatar(pubkey: String, name: String, avatar: String?, size: Dp, modifi
         }
         return
     }
+    // Check memory cache synchronously so already-decoded avatars don't spawn a coroutine per row.
+    val cached = remember(avatar) { avatar?.let { AvatarCache.get(it) } }
+    if (cached != null) {
+        Image(cached, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier.size(size).clip(shape))
+        return
+    }
     // Decoded off the main thread and kept: decoding every avatar while the tab opened made it stutter.
-    val bitmap by androidx.compose.runtime.produceState(avatar?.let { AvatarCache.get(it) }, avatar) {
-        if (value == null && avatar != null) {
+    val bitmap by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, avatar) {
+        if (avatar != null) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { AvatarCache.decode(avatar) }
         }
     }
@@ -182,7 +201,8 @@ fun FriendAvatar(pubkey: String, name: String, avatar: String?, size: Dp, modifi
         Image(decoded, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier.size(size).clip(shape))
         return
     }
-    val hue = (pubkey.take(6).toLongOrNull(16) ?: 0L) % 360
+    val hue = remember(pubkey) { (pubkey.take(6).toLongOrNull(16) ?: 0L) % 360 }
+    val initial = remember(name) { name.trim().firstOrNull()?.uppercase() ?: "?" }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -191,7 +211,7 @@ fun FriendAvatar(pubkey: String, name: String, avatar: String?, size: Dp, modifi
             .background(paperTone(Color.hsv(hue.toFloat(), 0.45f, 0.55f))),
     ) {
         Text(
-            name.trim().firstOrNull()?.uppercase() ?: "?",
+            initial,
             color = if (isAgedPaper()) MaterialTheme.colorScheme.onSurface else Color.White,
             fontWeight = FontWeight.Bold,
             fontSize = (size.value * 0.42f).sp,
@@ -231,7 +251,11 @@ fun FriendsScreen(navController: NavController) {
     val preset = com.metrolist.music.ui.theme.LocalAppThemePreset.current
     val isSatanic = preset == com.metrolist.music.ui.theme.AppThemePreset.SATANIC
     val isGothic = preset == com.metrolist.music.ui.theme.AppThemePreset.GOTHIC
-    val isDark = if (isGothic) com.metrolist.music.ui.theme.GothicThemeConfig.isDarkTheme() else com.metrolist.music.ui.theme.SatanicThemeConfig.isDarkTheme()
+    val isDark = when {
+        isGothic -> com.metrolist.music.ui.theme.GothicThemeConfig.isDarkTheme()
+        isSatanic -> com.metrolist.music.ui.theme.SatanicThemeConfig.isDarkTheme()
+        else -> false
+    }
     val headerColor = when {
         isGothic -> com.metrolist.music.ui.theme.GothicThemeConfig.getPrimaryText(isDark)
         isSatanic -> com.metrolist.music.ui.theme.SatanicThemeConfig.getPrimaryText(isDark)
@@ -283,6 +307,21 @@ fun FriendsContent(navController: NavController, topPadding: Dp = 4.dp) {
     val listeningTo by FriendsHub.listeningTo.collectAsState()
     val invite by FriendsHub.invite.collectAsState()
     val myCollabs by com.metrolist.music.friends.CollabPlaylistManager.myPlaylists.collectAsState()
+    val verifiedSet by FriendsHub.verified.collectAsState()
+    val iAmDeveloper = me?.isDeveloper == true
+    val myPubkey = me?.pubkey
+    val (others, playingNow) = remember(friends, data, pinned, myPubkey, liveClock) {
+        val list = if (myPubkey == null) emptyList() else friends.filter { it.pubkey != myPubkey }
+        val byKey = list.associateBy { it.pubkey }
+        val pinnedSet = pinned.toHashSet()
+        val rest = list.filter { it.pubkey !in pinnedSet }.withIndex().sortedWith(
+            compareByDescending<IndexedValue<FriendsHub.Friend>> { data[it.value.pubkey]?.now?.isLive(liveClock) == true }
+                .thenByDescending { data[it.value.pubkey]?.now?.at ?: 0L }
+                .thenBy { it.index },
+        ).map { it.value }
+        val ordered = pinned.mapNotNull { byKey[it] } + rest
+        ordered to ordered.filter { data[it.pubkey]?.now?.isLive(liveClock) == true }
+    }
     var showBackup by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showRestore by remember { mutableStateOf(false) }
@@ -291,14 +330,7 @@ fun FriendsContent(navController: NavController, topPadding: Dp = 4.dp) {
     var showMenu by remember { mutableStateOf(false) }
     var showCreateCollab by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    // The header first; the rest a couple of frames later, after the opening animation got going:
-    // composing everything in the first frame made the tab stutter while it slid in.
-    var restReady by rememberSaveable { mutableStateOf(false) }
     var friendsExpanded by rememberSaveable { mutableStateOf(true) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        repeat(3) { androidx.compose.runtime.withFrameNanos { } }
-        restReady = true
-    }
 
     // Pick → crop and zoom to a square (the editor used for playlist covers) → set.
     fun setAvatarFrom(uri: android.net.Uri) {
@@ -361,7 +393,6 @@ fun FriendsContent(navController: NavController, topPadding: Dp = 4.dp) {
         ),
         modifier = Modifier.fillMaxSize(),
     ) {
-        val me = profile
         if (me == null) {
             invite?.let { inv -> item { Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { InviteWaitingCard(inv) } } }
             item { Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { CreateProfileCard() } }
@@ -479,7 +510,6 @@ fun FriendsContent(navController: NavController, topPadding: Dp = 4.dp) {
             }
         }
 
-        if (!restReady) return@LazyColumn
         listeningTo?.let { pub ->
             item(key = "listening_with") {
                 Surface(
@@ -500,49 +530,33 @@ fun FriendsContent(navController: NavController, topPadding: Dp = 4.dp) {
 
         if (requests.isNotEmpty()) {
             item(key = "req_title") { SectionTitle(stringResource(R.string.friends_requests), requests.size) }
-            requests.forEach { request ->
-                item(key = "req_${request.pubkey}") {
-                    val name = displayName(request.pubkey, request.name)
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FriendAvatar(request.pubkey, name, data[request.pubkey]?.avatar, 44.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            NameLine(request.pubkey, name, MaterialTheme.typography.bodyLarge)
-                            Text(
-                                stringResource(R.string.friends_wants_to_add),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(onClick = { FriendsHub.dismissRequest(request.pubkey) }) {
-                            Icon(painterResource(R.drawable.close), stringResource(R.string.friends_decline))
-                        }
-                        FilledTonalIconButton(onClick = { FriendsHub.addFriend(request.pubkey, request.name) }) {
-                            Icon(painterResource(R.drawable.check), stringResource(R.string.friends_accept))
-                        }
+            items(requests, key = { "req_${it.pubkey}" }) { request ->
+                val name = displayName(request.pubkey, request.name)
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FriendAvatar(request.pubkey, name, data[request.pubkey]?.avatar, 44.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        NameLine(request.pubkey, name, MaterialTheme.typography.bodyLarge)
+                        Text(
+                            stringResource(R.string.friends_wants_to_add),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { FriendsHub.dismissRequest(request.pubkey) }) {
+                        Icon(painterResource(R.drawable.close), stringResource(R.string.friends_decline))
+                    }
+                    FilledTonalIconButton(onClick = { FriendsHub.addFriend(request.pubkey, request.name) }) {
+                        Icon(painterResource(R.drawable.check), stringResource(R.string.friends_accept))
                     }
                 }
             }
         }
 
-        // Pinned friends first (in the order they were pinned), then the rest by how recently they
-        // were around: listening now, then by their last word (newest first), then the silent ones.
-        val clock = liveClock
-        val others = friends.filter { it.pubkey != me.pubkey }.let { list ->
-            val byKey = list.associateBy { it.pubkey }
-            val rest = list.filter { it.pubkey !in pinned }.withIndex().sortedWith(
-                compareByDescending<IndexedValue<FriendsHub.Friend>> { data[it.value.pubkey]?.now?.isLive(clock) == true }
-                    .thenByDescending { data[it.value.pubkey]?.now?.at ?: 0L }
-                    .thenBy { it.index },
-            ).map { it.value }
-            pinned.mapNotNull { byKey[it] } + rest
-        }
-
         // Who is playing something right now, as a row of covers: the liveliest part of the tab.
-        val playingNow = others.filter { data[it.pubkey]?.now?.isLive(clock) == true }
         if (playingNow.isNotEmpty()) {
             item(key = "now_title") { SectionTitle(stringResource(R.string.friends_now_listening), null) }
             item(key = "now_row") {
@@ -624,24 +638,24 @@ fun FriendsContent(navController: NavController, topPadding: Dp = 4.dp) {
                     }
                 }
             }
-            others.forEach { friend ->
-                item(key = friend.pubkey) {
-                    val d = data[friend.pubkey]
-                    FriendRow(
-                        pubkey = friend.pubkey,
-                        name = displayName(friend.pubkey, d?.name ?: friend.name),
-                        avatar = d?.avatar,
-                        now = d?.now,
-                        pinned = friend.pubkey in pinned,
-                        onClick = { navController.navigate("friend/${friend.pubkey}") },
-                        onLongClick = {
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            val nowPinned = FriendsHub.togglePinned(friend.pubkey)
-                            Toast.makeText(context, if (nowPinned) R.string.friends_pinned else R.string.friends_unpinned, Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.animateItem(),
-                    )
-                }
+            items(others, key = { it.pubkey }) { friend ->
+                val d = data[friend.pubkey]
+                FriendRow(
+                    pubkey = friend.pubkey,
+                    name = displayName(friend.pubkey, d?.name ?: friend.name),
+                    avatar = d?.avatar,
+                    now = d?.now,
+                    clock = liveClock,
+                    pinned = friend.pubkey in pinned,
+                    verified = iAmDeveloper && friend.pubkey in verifiedSet,
+                    onClick = { navController.navigate("friend/${friend.pubkey}") },
+                    onLongClick = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        val nowPinned = FriendsHub.togglePinned(friend.pubkey)
+                        Toast.makeText(context, if (nowPinned) R.string.friends_pinned else R.string.friends_unpinned, Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.animateItem(),
+                )
             }
         }
 
@@ -1088,15 +1102,15 @@ private fun FriendRow(
     name: String,
     avatar: String?,
     now: FriendsHub.NowPlaying?,
+    clock: Long,
     pinned: Boolean,
+    verified: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val verifiedSet by FriendsHub.verified.collectAsState()
-    val myProfile by FriendsHub.profile.collectAsState()
-    val live = now?.isLive(rememberLiveClock()) == true
+    val live = now?.isLive(clock) == true
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -1120,7 +1134,12 @@ private fun FriendRow(
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            NameLine(pubkey, name, MaterialTheme.typography.bodyLarge, verified = myProfile?.isDeveloper == true && pubkey in verifiedSet)
+            NameLine(
+                pubkey,
+                name,
+                MaterialTheme.typography.bodyLarge,
+                verified = verified,
+            )
             val playing = live
             Text(
                 when {
@@ -1161,15 +1180,21 @@ fun FriendScreen(navController: NavController, pubkey: String) {
     val context = LocalContext.current
     val playerConnection = LocalPlayerConnection.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val friends by FriendsHub.friends.collectAsState()
-    val all by FriendsHub.data.collectAsState()
-    val listeningTo by FriendsHub.listeningTo.collectAsState()
+    val friend by remember(pubkey) {
+        FriendsHub.friends.map { list -> list.firstOrNull { it.pubkey == pubkey } }.distinctUntilChanged()
+    }.collectAsState(initial = FriendsHub.friends.value.firstOrNull { it.pubkey == pubkey })
+    val d = remember(pubkey) {
+        FriendsHub.data.map { it[pubkey] }.distinctUntilChanged()
+    }.collectAsState(initial = FriendsHub.data.value[pubkey]).value
+    val isListeningToThis by remember(pubkey) {
+        FriendsHub.listeningTo.map { it == pubkey }.distinctUntilChanged()
+    }.collectAsState(initial = FriendsHub.listeningTo.value == pubkey)
     val reviewsAccess by FriendsHub.reviewsAccess.collectAsState()
-    val verifiedSet by FriendsHub.verified.collectAsState()
+    val marked by remember(pubkey) {
+        FriendsHub.verified.map { pubkey in it }.distinctUntilChanged()
+    }.collectAsState(initial = pubkey in FriendsHub.verified.value)
     val myProfile by FriendsHub.profile.collectAsState()
     val iAmDeveloper = myProfile?.isDeveloper == true
-    val friend = friends.firstOrNull { it.pubkey == pubkey }
-    val d = all[pubkey]
     val name = displayName(pubkey, d?.name ?: friend?.name?.ifBlank { null })
     var confirmRemove by remember { mutableStateOf(false) }
     var showAllHistory by rememberSaveable { mutableStateOf(false) }
@@ -1207,7 +1232,11 @@ fun FriendScreen(navController: NavController, pubkey: String) {
     val preset = com.metrolist.music.ui.theme.LocalAppThemePreset.current
     val isSatanic = preset == com.metrolist.music.ui.theme.AppThemePreset.SATANIC
     val isGothic = preset == com.metrolist.music.ui.theme.AppThemePreset.GOTHIC
-    val isDark = if (isGothic) com.metrolist.music.ui.theme.GothicThemeConfig.isDarkTheme() else com.metrolist.music.ui.theme.SatanicThemeConfig.isDarkTheme()
+    val isDark = when {
+        isGothic -> com.metrolist.music.ui.theme.GothicThemeConfig.isDarkTheme()
+        isSatanic -> com.metrolist.music.ui.theme.SatanicThemeConfig.isDarkTheme()
+        else -> false
+    }
     val headerColor = when {
         isGothic -> com.metrolist.music.ui.theme.GothicThemeConfig.getPrimaryText(isDark)
         isSatanic -> com.metrolist.music.ui.theme.SatanicThemeConfig.getPrimaryText(isDark)
@@ -1225,7 +1254,10 @@ fun FriendScreen(navController: NavController, pubkey: String) {
             title = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { IconButton(onClick = navController::navigateUp) { Icon(painterResource(R.drawable.arrow_back), null) } },
             actions = {
-                if (com.metrolist.music.friends.ChatHub.canWrite(pubkey) && FriendsHub.profile.collectAsState().value?.pubkey != pubkey) {
+                val canWrite = remember(pubkey, friend != null, iAmDeveloper) {
+                    com.metrolist.music.friends.ChatHub.canWrite(pubkey)
+                }
+                if (canWrite && myProfile?.pubkey != pubkey) {
                     IconButton(onClick = { navController.navigate("chat/$pubkey") }) {
                         Icon(painterResource(R.drawable.chat_bubble), stringResource(R.string.chat_write))
                     }
@@ -1241,12 +1273,17 @@ fun FriendScreen(navController: NavController, pubkey: String) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            item {
+            item(key = "header") {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
                     FriendAvatar(pubkey, name, d?.avatar, 72.dp)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        NameLine(pubkey, name, MaterialTheme.typography.headlineSmall, verified = iAmDeveloper && pubkey in verifiedSet)
+                        NameLine(
+                            pubkey,
+                            name,
+                            MaterialTheme.typography.headlineSmall,
+                            verified = iAmDeveloper && marked,
+                        )
                         if (FriendsHub.isDeveloper(pubkey)) {
                             Text(stringResource(R.string.friends_developer), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
@@ -1259,7 +1296,6 @@ fun FriendScreen(navController: NavController, pubkey: String) {
                     }
                     // The developer's own mark, seen by nobody else.
                     if (iAmDeveloper && !FriendsHub.isDeveloper(pubkey)) {
-                        val marked = pubkey in verifiedSet
                         IconButton(onClick = {
                             FriendsHub.setVerified(pubkey, !marked)
                             Toast.makeText(context, if (marked) R.string.friends_unverified else R.string.friends_verified_set, Toast.LENGTH_SHORT).show()
@@ -1278,7 +1314,7 @@ fun FriendScreen(navController: NavController, pubkey: String) {
                     Spacer(Modifier.height(10.dp))
                     GenreTags(tags)
                 }
-                if (friend == null && pubkey != FriendsHub.profile.value?.pubkey) {
+                if (friend == null && pubkey != myProfile?.pubkey) {
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = {
@@ -1294,43 +1330,15 @@ fun FriendScreen(navController: NavController, pubkey: String) {
                     }
                 }
             }
-            item {
+            item(key = "now_playing") {
                 val now = d?.now
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                        Text(stringResource(R.string.friends_now_playing), style = MaterialTheme.typography.labelLarge)
-                        Spacer(Modifier.height(8.dp))
-                        if (now == null) {
-                            Text(stringResource(R.string.friends_nothing_shared), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { play(listOf(now.track), 0) }) {
-                                AsyncImage(now.track.cover, null, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(now.track.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(now.track.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                                    Text(
-                                        if (now.isLive(rememberLiveClock())) stringResource(R.string.friends_playing_now) else stringResource(R.string.friends_paused, ago(context, now.at)),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-                            if (now.listenAlong) {
-                                Spacer(Modifier.height(10.dp))
-                                if (listeningTo == pubkey) {
-                                    OutlinedButton(onClick = FriendsHub::stopListenAlong, modifier = Modifier.fillMaxWidth(), shape = com.metrolist.music.ui.theme.tuiButtonShape()) {
-                                        Text(stringResource(R.string.friends_stop_listening))
-                                    }
-                                } else {
-                                    Button(onClick = { FriendsHub.startListenAlong(pubkey) }, modifier = Modifier.fillMaxWidth(), shape = com.metrolist.music.ui.theme.tuiButtonShape()) {
-                                        Text(stringResource(R.string.friends_listen_along))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                FriendNowPlayingCard(
+                    now = now,
+                    isListeningToThis = isListeningToThis,
+                    onPlay = { if (now != null) play(listOf(now.track), 0) },
+                    onStartListenAlong = { FriendsHub.startListenAlong(pubkey) },
+                    onStopListenAlong = FriendsHub::stopListenAlong,
+                )
             }
             d?.portrait?.let { portrait ->
                 item(key = "portrait") {
@@ -1487,7 +1495,7 @@ fun FriendScreen(navController: NavController, pubkey: String) {
                 }
             }
             if (d == null || (d.history == null && d.likes == null && d.stats == null && d.portrait == null && d.now == null)) {
-                item {
+                item(key = "empty_hint") {
                     Text(stringResource(R.string.friends_waiting_data), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -1508,6 +1516,53 @@ fun FriendScreen(navController: NavController, pubkey: String) {
             },
             dismissButton = { TextButton(onClick = { confirmRemove = false }, shape = com.metrolist.music.ui.theme.tuiButtonShape()) { Text(stringResource(android.R.string.cancel)) } },
         )
+    }
+}
+
+@Composable
+private fun FriendNowPlayingCard(
+    now: FriendsHub.NowPlaying?,
+    isListeningToThis: Boolean,
+    onPlay: () -> Unit,
+    onStartListenAlong: () -> Unit,
+    onStopListenAlong: () -> Unit,
+) {
+    val context = LocalContext.current
+    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Text(stringResource(R.string.friends_now_playing), style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(8.dp))
+            if (now == null) {
+                Text(stringResource(R.string.friends_nothing_shared), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(onClick = onPlay)) {
+                    AsyncImage(now.track.cover, null, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(now.track.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(now.track.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        val clock = rememberLiveClock()
+                        Text(
+                            if (now.isLive(clock)) stringResource(R.string.friends_playing_now) else stringResource(R.string.friends_paused, ago(context, now.at)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (now.listenAlong) {
+                    Spacer(Modifier.height(10.dp))
+                    if (isListeningToThis) {
+                        OutlinedButton(onClick = onStopListenAlong, modifier = Modifier.fillMaxWidth(), shape = com.metrolist.music.ui.theme.tuiButtonShape()) {
+                            Text(stringResource(R.string.friends_stop_listening))
+                        }
+                    } else {
+                        Button(onClick = onStartListenAlong, modifier = Modifier.fillMaxWidth(), shape = com.metrolist.music.ui.theme.tuiButtonShape()) {
+                            Text(stringResource(R.string.friends_listen_along))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1543,7 +1598,11 @@ fun FriendsPrivacyScreen(navController: NavController) {
     val preset = com.metrolist.music.ui.theme.LocalAppThemePreset.current
     val isSatanic = preset == com.metrolist.music.ui.theme.AppThemePreset.SATANIC
     val isGothic = preset == com.metrolist.music.ui.theme.AppThemePreset.GOTHIC
-    val isDark = if (isGothic) com.metrolist.music.ui.theme.GothicThemeConfig.isDarkTheme() else com.metrolist.music.ui.theme.SatanicThemeConfig.isDarkTheme()
+    val isDark = when {
+        isGothic -> com.metrolist.music.ui.theme.GothicThemeConfig.isDarkTheme()
+        isSatanic -> com.metrolist.music.ui.theme.SatanicThemeConfig.isDarkTheme()
+        else -> false
+    }
     val headerColor = when {
         isGothic -> com.metrolist.music.ui.theme.GothicThemeConfig.getPrimaryText(isDark)
         isSatanic -> com.metrolist.music.ui.theme.SatanicThemeConfig.getPrimaryText(isDark)

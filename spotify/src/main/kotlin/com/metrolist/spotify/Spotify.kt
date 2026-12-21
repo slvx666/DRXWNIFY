@@ -335,6 +335,11 @@ object Spotify {
                 if (errorMsg.contains("PersistedQueryNotFound", ignoreCase = true)) {
                     return GqlResult(json = null, isPersistedQueryNotFound = true)
                 }
+                if (usablePartialOverview(operationName, responseJson)) {
+                    log("W", "GQL $operationName: optional popular releases missing")
+                    Health.lastOk = System.currentTimeMillis()
+                    return GqlResult(json = responseJson, isPersistedQueryNotFound = false)
+                }
                 log("E", "GQL $operationName returned error: $errorMsg")
                 throw SpotifyException(400, "GraphQL: $errorMsg")
             }
@@ -1342,13 +1347,22 @@ object Spotify {
 
     // ── Liked Songs (GQL: fetchLibraryTracks) ───────────────────────────
 
+    // Respect Retry-After across concurrent library readers and all pages of me/tracks.
+    private val likedRestResumeMs = java.util.concurrent.atomic.AtomicLong()
+
     suspend fun likedSongs(
         limit: Int = 50,
         offset: Int = 0,
     ): Result<SpotifyPaging<SpotifySavedTrack>> =
         runCatching {
-            authenticatedGet<SpotifyPaging<SpotifySavedTrack>>("me/tracks?limit=$limit&offset=$offset")
-        }.recoverCatching {
+            if (System.currentTimeMillis() < likedRestResumeMs.get()) throw SpotifyException(429, "Liked tracks REST cooldown")
+            authenticatedGet<SpotifyPaging<SpotifySavedTrack>>("me/tracks?limit=$limit&offset=$offset", failFastOn429 = true)
+        }.recoverCatching { failure ->
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            if (failure is SpotifyException && failure.retryAfterSec > 0) {
+                val until = System.currentTimeMillis() + failure.retryAfterSec * 1000L
+                likedRestResumeMs.updateAndGet { maxOf(it, until) }
+            }
             val vars =
                 buildJsonObject {
                     put("offset", offset)
@@ -1379,6 +1393,10 @@ object Spotify {
                     )
                 } ?: emptyList()
 
+            val sent = tracksData.arr("items")?.size ?: 0
+            if (savedTracks.size < sent) {
+                log("W", "fetchLibraryTracks: offset $offset — ${sent - savedTracks.size} of $sent liked tracks came without data")
+            }
             SpotifyPaging(
                 items = savedTracks,
                 total = tracksData.int("totalCount") ?: 0,
@@ -2017,6 +2035,24 @@ object Spotify {
     private const val ARTIST_OVERVIEW_TTL_MS = 30 * 60 * 1000L
 
     /** Parsed overviews are small: this keeps several rounds of recommendations without a refetch. */
+    internal fun usablePartialOverview(operation: String, response: JsonObject): Boolean {
+        val data = response.obj("data") ?: return false
+        val errors = response.arr("errors")?.takeIf { it.isNotEmpty() } ?: return false
+        if (!errors.all {
+            val message = (it as? JsonObject)?.str("message").orEmpty()
+            message.contains("/discography/popularReleasesAlbums)") &&
+                (message.contains("(/artistUnion/") || message.contains("(/albumUnion/moreAlbumsByArtist/"))
+        }) return false
+        return when (operation) {
+            "queryArtistOverview" -> !data.obj("artistUnion")?.obj("profile")?.str("name").isNullOrBlank()
+            "getAlbum" -> {
+                val album = data.obj("albumUnion") ?: return false
+                !album.str("name").isNullOrBlank() && !album.obj("tracksV2")?.arr("items").isNullOrEmpty()
+            }
+            else -> false
+        }
+    }
+
     private const val ARTIST_OVERVIEW_CACHE_MAX = 300
 
     private suspend fun fetchArtistOverview(artistId: String): ArtistOverview {
@@ -2031,6 +2067,33 @@ object Spotify {
         val union = response.obj("data")?.obj("artistUnion")
             ?: throw SpotifyException(500, "Invalid queryArtistOverview response")
         return parseArtistOverview(artistId, union)
+    }
+
+    internal fun upcomingReleases(union: JsonObject): List<SpotifyAlbum> {
+        val today = java.time.LocalDate.now().toString()
+        val found = mutableListOf<SpotifyAlbum>()
+        fun collect(node: JsonObject, depth: Int) {
+            if (depth > 5) return
+            val data = node.obj("album") ?: node.obj("release") ?: node
+            val date = data.obj("date") ?: data.obj("releaseDate") ?: node.obj("releaseDate")
+            val day = date?.str("isoString")?.take(10) ?: gqlReleaseDate(date)
+                ?: data.str("releaseDate")?.take(10) ?: node.str("releaseDate")?.take(10)
+            val release = parseGqlRelease(data, "album")
+            if (release != null && (day == null || day.length < 10 || day > today)) {
+                found += release.copy(releaseDate = day)
+            }
+            listOf("items", "releases", "data", "preRelease", "prerelease", "content").forEach { key ->
+                node.obj(key)?.let { collect(it, depth + 1) }
+                node.arr(key)?.filterIsInstance<JsonObject>()?.forEach { collect(it, depth + 1) }
+            }
+        }
+        listOfNotNull(union, union.obj("discography"), union.obj("profile"), union.obj("relatedContent")).forEach { parent ->
+            parent.keys.filter { it.lowercase() in setOf("prerelease", "prereleases", "upcomingrelease", "upcomingreleases") }.forEach { key ->
+                parent.obj(key)?.let { collect(it, 0) }
+                parent.arr(key)?.filterIsInstance<JsonObject>()?.forEach { collect(it, 0) }
+            }
+        }
+        return found.distinctBy { it.id }.sortedBy { it.releaseDate }
     }
 
     private fun parseArtistOverview(artistId: String, union: JsonObject): ArtistOverview {
@@ -2052,6 +2115,7 @@ object Spotify {
                 parseGqlRelease(release, type)
             }?.distinctBy { it.id } ?: emptyList()
         val discography = ArtistDiscography(
+            upcoming = upcomingReleases(union),
             albums = parseGroup("albums", "album"),
             singles = parseGroup("singles", "single"),
             compilations = parseGroup("compilations", "compilation"),
@@ -2144,6 +2208,7 @@ data class ArtistTopTracksResponse(
 /** An artist's releases grouped by type, parsed from the queryArtistOverview discography. */
 @kotlinx.serialization.Serializable
 data class ArtistDiscography(
+    val upcoming: List<SpotifyAlbum> = emptyList(),
     val albums: List<SpotifyAlbum> = emptyList(),
     val singles: List<SpotifyAlbum> = emptyList(),
     val compilations: List<SpotifyAlbum> = emptyList(),

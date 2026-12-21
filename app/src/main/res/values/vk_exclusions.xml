@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vk_exclusions_title">VK exclusions</string>
+    <string name="vk_exclusions_description">Unliked tracks won\'t return during sync or PC transfer.</string>
+    <string name="vk_exclusions_empty">No excluded tracks</string>
+    <string name="vk_exclusions_restore">Allow</string>
+    <string name="vk_exclusions_restore_semantics">Allow on next sync</string>
+    <string name="vk_exclusions_close">Close</string>
+    <string name="vk_account_unverified">Could not verify the VK account. Check your connection and try again.</string>
+</resources>

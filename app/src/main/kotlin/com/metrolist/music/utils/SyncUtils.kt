@@ -18,6 +18,8 @@ import com.metrolist.innertube.utils.completed
 import com.metrolist.innertube.utils.completedWithStatus
 import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.lastfm.LastFM
+import com.metrolist.music.catalog.Catalog
+import com.metrolist.music.constants.MetadataSource
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.LastFMUseSendLikes
 import com.metrolist.music.constants.LastFullSyncKey
@@ -80,7 +82,7 @@ sealed class SyncOperation {
     data object AutoSyncPlaylists : SyncOperation()
     data class SinglePlaylist(val browseId: String, val playlistId: String) : SyncOperation()
     /** [toAccounts] false: the caller sends the like to the main account itself (the player does). */
-    data class LikeSong(val song: SongEntity, val toAccounts: Boolean = true) : SyncOperation()
+    data class LikeSong(val song: SongEntity, val toAccounts: Boolean, val source: MetadataSource?) : SyncOperation()
     data class SubscribeChannel(val channelId: String, val subscribe: Boolean) : SyncOperation()
     data class SavePodcast(val podcastId: String, val save: Boolean) : SyncOperation()
     data class SaveEpisode(val episodeId: String, val save: Boolean, val setVideoId: String?) : SyncOperation()
@@ -182,11 +184,15 @@ class SyncUtils @Inject constructor(
         // (switched to YouTube Music, "Liked" held only the 11 local likes until a restart).
         syncScope.launch {
             com.metrolist.music.catalog.Catalog.awaitAccounts()
-            com.metrolist.music.catalog.Catalog.state
-                .map { it.source }
-                .distinctUntilChanged()
+            val vk = com.metrolist.music.catalog.VkExclusions
+            kotlinx.coroutines.flow.combine(
+                com.metrolist.music.catalog.Catalog.state,
+                vk.version.map { vk.session }.distinctUntilChanged(),
+            ) { state, session ->
+                state.source to if (state.source == com.metrolist.music.constants.MetadataSource.VK) session else 0L
+            }.distinctUntilChanged()
                 .drop(1)
-                .collect { main ->
+                .collect { (main, _) ->
                     Timber.i("Main account is now %s: its likes are read", main)
                     when (main) {
                         com.metrolist.music.constants.MetadataSource.YOUTUBE -> syncLikedSongs()
@@ -225,7 +231,7 @@ class SyncUtils @Inject constructor(
             is SyncOperation.SavedPlaylists -> executeSyncSavedPlaylists()
             is SyncOperation.AutoSyncPlaylists -> executeSyncAutoSyncPlaylists()
             is SyncOperation.SinglePlaylist -> executeSyncPlaylist(operation.browseId, operation.playlistId)
-            is SyncOperation.LikeSong -> executeLikeSong(operation.song, operation.toAccounts)
+            is SyncOperation.LikeSong -> executeLikeSong(operation)
             is SyncOperation.SubscribeChannel -> executeSubscribeChannel(operation.channelId, operation.subscribe)
             is SyncOperation.SavePodcast -> executeSavePodcast(operation.podcastId, operation.save)
             is SyncOperation.SaveEpisode -> executeSaveEpisode(operation.episodeId, operation.save, operation.setVideoId)
@@ -358,8 +364,9 @@ class SyncUtils @Inject constructor(
     }
 
     fun likeSong(s: SongEntity, toAccounts: Boolean = true) {
+        val operation = SyncOperation.LikeSong(s, toAccounts, Catalog.source)
         syncScope.launch {
-            syncChannel.send(SyncOperation.LikeSong(s, toAccounts))
+            syncChannel.send(operation)
         }
     }
 
@@ -705,13 +712,14 @@ class SyncUtils @Inject constructor(
     private fun spotifyIsMain(): Boolean =
         com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.SPOTIFY
 
-    private suspend fun executeLikeSong(s: SongEntity, toAccounts: Boolean = true) = withContext(Dispatchers.IO) {
+    private suspend fun executeLikeSong(operation: SyncOperation.LikeSong) = withContext(Dispatchers.IO) {
+        val (s, toAccounts, source) = operation
         // YouTube Music chosen as the main account: the player sends its likes there itself (toAccounts
         // false), like it does for Spotify.
         val youTubeSends = !com.metrolist.music.catalog.Catalog.isActive || toAccounts
-        if (youTubeIsMain() && youTubeSends && isLoggedIn()) {
+        if (Catalog.source == source && youTubeIsMain() && youTubeSends && isLoggedIn()) {
             withRetry {
-                YouTube.likeVideo(s.id, s.liked)
+                if (Catalog.source == source) YouTube.likeVideo(s.id, s.liked)
             }.onFailure { e ->
                 Timber.e(e, "Failed to like song on YouTube: ${s.id}")
             }
@@ -734,12 +742,13 @@ class SyncUtils @Inject constructor(
 
         // The player sends its likes to the main account itself (and found the same track there);
         // sending them here too liked every track on Spotify twice.
-        if (toAccounts && spotifySyncLikes && spotifyIsMain()) {
+        if (toAccounts && source == MetadataSource.SPOTIFY && spotifySyncLikes && spotifyIsMain()) {
             try {
                 val dbSong = database.song(s.id).firstOrNull()
                 val artist = dbSong?.artists?.firstOrNull()?.name ?: ""
                 val durationSec = s.duration
                 val spotifyUri = spotifyMapper.resolveToSpotifyUri(s.id, s.title, artist, durationSec)
+                if (!spotifyIsMain()) return@withContext
                 if (spotifyUri != null) {
                     if (s.liked) {
                         com.metrolist.spotify.Spotify.addToLibrary(listOf(spotifyUri))
@@ -1428,11 +1437,8 @@ class SyncUtils @Inject constructor(
                 }
             }
             Timber.d("Spotify likes: fetched ${remoteTracks.size} of $total tracks")
-            // Far fewer than Spotify counts (a page failed to parse, a cut list): nothing is taken for
-            // unliked on Spotify this time (copies of one track are still cleared). A few short are
-            // the tracks Spotify itself has no data for any more, every time: they would block it forever.
-            val unread = total - remoteTracks.distinctBy { it.id }.size
-            if (unread > maxOf(20, total / 50)) {
+            val unread = total - remoteTracks.map { it.id }.filter(String::isNotBlank).toSet().size
+            if (unread != 0) {
                 Timber.w("Spotify likes: $unread of $total not read, nothing unliked as removed")
                 truncated = true
             }
@@ -1579,6 +1585,22 @@ class SyncUtils @Inject constructor(
                         if (key in resolvedKeys) stale += song.id
                     }
                 }
+                // Only Spotify's own likes are taken away: the app's own likes and another account's
+                // stay, whatever Spotify has. Before the first read of Spotify's list (an empty ledger:
+                // Spotify just linked) no unmarked row counts as Spotify's — the listener's own likes
+                // used to be unliked for not being in the account they had just linked.
+                val owners = com.metrolist.music.catalog.LikeOwners
+                val spotifyName = com.metrolist.music.constants.MetadataSource.SPOTIFY.name
+                localLiked.forEach { song ->
+                    if (song.id !in stale) return@forEach
+                    val ownId = com.metrolist.music.resolver.FallbackIds.catalogIdOf(song.id) ?: song.id
+                    if (com.metrolist.music.catalog.Catalog.isVkId(ownId)) {
+                        stale -= song.id
+                        return@forEach
+                    }
+                    val owner = owners.ownerOf(song.id, likedSpotifyIdOf(song.id) ?: matchByYtId[song.id])
+                    if (owner != spotifyName || (!owners.isRecorded(song.id) && ledger.isEmpty())) stale -= song.id
+                }
                 localLiked.forEach { song ->
                     if (song.id !in stale) return@forEach
                     try {
@@ -1589,6 +1611,11 @@ class SyncUtils @Inject constructor(
                 }
                 if (stale.isNotEmpty()) Timber.d("Spotify likes: ${stale.size} stale or duplicate likes removed")
             }
+            com.metrolist.music.catalog.LikeOwners.forgetAll(stale)
+            com.metrolist.music.catalog.LikeOwners.setAll(
+                resolved.map { it.metadata.id }.filter { it !in stale },
+                com.metrolist.music.constants.MetadataSource.SPOTIFY,
+            )
 
             // The ledger for the next sync: what is liked for Spotify now, and for a track not
             // found this time the id it had before (it must not be unliked for a failed search).
@@ -1621,6 +1648,7 @@ class SyncUtils @Inject constructor(
                     if (row.song.liked) return@runCatching
                     val date = addedAtOf[track.id]?.let(::likedAtOf) ?: now.minusSeconds(index.toLong())
                     database.withTransaction { update(row.song.copy(liked = true, likedDate = date)) }
+                    com.metrolist.music.catalog.LikeOwners.set(row.id, com.metrolist.music.constants.MetadataSource.SPOTIFY.name)
                     restored++
                 }.onFailure { Timber.w(it, "Spotify likes: no row for ${track.id}") }
             }
@@ -1650,11 +1678,21 @@ class SyncUtils @Inject constructor(
         }
         updateState { copy(likedSongs = SyncStatus.Syncing, currentOperation = "Syncing ${main.name} liked songs") }
         try {
+            val vkChoices = com.metrolist.music.catalog.VkExclusions
+            val vkRevision = vkChoices.revision
+            // A switch or a local heart during pagination invalidates the entire read,
+            // including additions, ownership and date changes, not just stale removal.
+            fun currentRead(): Boolean {
+                if (catalog.source == main && (main.name != "VK" || vkRevision == vkChoices.revision)) return true
+                updateState { copy(likedSongs = SyncStatus.Idle) }
+                return false
+            }
             val remote = mutableListOf<com.metrolist.spotify.models.SpotifyTrack>()
             val likedAt = HashMap<String, LocalDateTime>()
             var offset = 0
             var total = 0
             while (offset < 20_000) {
+                if (!currentRead()) return@withContext
                 val page = catalog.likedSongsOf(main, 50, offset).getOrElse { e ->
                     Timber.w(e, "Main account likes: %s page at %d failed", main, offset)
                     updateState { copy(likedSongs = SyncStatus.Error(e.message ?: "Unknown error")) }
@@ -1666,8 +1704,22 @@ class SyncUtils @Inject constructor(
                 offset += 50
                 if (page.items.isEmpty() || offset >= total) break
             }
+            if (!currentRead()) return@withContext
             val remoteIds = remote.mapTo(LinkedHashSet()) { it.id }
-            val complete = total - remoteIds.size <= maxOf(20, total / 50)
+            val vkCopies = if (main == com.metrolist.music.constants.MetadataSource.VK) {
+                vkChoices.copyGroups()
+            } else emptyMap()
+            fun identity(id: String) = if (main == com.metrolist.music.constants.MetadataSource.VK) {
+                val base = com.metrolist.music.catalog.VkLibraryKey.base(id) ?: id
+                vkCopies[base] ?: base
+            } else id
+            val remoteKeys = if (main == com.metrolist.music.constants.MetadataSource.VK) {
+                remoteIds.mapTo(hashSetOf(), ::identity)
+            } else remoteIds
+            val complete = remoteKeys.size == total
+            val dates = if (main == com.metrolist.music.constants.MetadataSource.VK) {
+                likedAt.mapKeys { (key, _) -> identity(key) }
+            } else likedAt
 
             // The catalog track behind each liked row: its own id ("mfb:<id>") or its video's match.
             val localLiked = database.likedSongsByNameAsc().first()
@@ -1679,46 +1731,67 @@ class SyncUtils @Inject constructor(
             }
             videos.chunked(400).forEach { chunk ->
                 runCatching { database.getSpotifyMatchesByYouTubeIds(chunk) }.getOrElse { emptyList() }.forEach { m ->
-                    if (catalog.sourceOf(m.spotifyId) == main && (catalogOf[m.youtubeId] == null || m.spotifyId in remoteIds)) {
+                    if (catalog.sourceOf(m.spotifyId) == main && (catalogOf[m.youtubeId] == null || identity(m.spotifyId) in remoteKeys)) {
                         catalogOf[m.youtubeId] = m.spotifyId
                     }
                 }
             }
-            val likedHere = catalogOf.values.toHashSet()
+            val likedHere = catalogOf.values.mapTo(hashSetOf(), ::identity)
             val now = LocalDateTime.now()
 
             // New likes: a song row each, liked with the account's order (newest first).
             var added = 0
             remote.forEachIndexed { index, track ->
-                if (track.id in likedHere) return@forEachIndexed
+                if (!currentRead()) return@withContext
+                if (!likedHere.add(identity(track.id)) || vkChoices.contains(track.id)) return@forEachIndexed
                 if (com.metrolist.music.playback.SpotifyLikeCache.recentChoice(track.id) == false) return@forEachIndexed
                 val metadata = runCatching { spotifyMapper.persistWithoutResolving(track) }.getOrNull() ?: return@forEachIndexed
                 val row = database.getSongsByIds(listOf(metadata.id)).firstOrNull() ?: return@forEachIndexed
                 if (!row.song.liked) {
                     val date = likedAt[track.id] ?: now.minusSeconds(index.toLong())
-                    database.withTransaction { update(row.song.copy(liked = true, likedDate = date)) }
+                    if (!currentRead()) return@withContext
+                    if (vkChoices.contains(track.id)) return@forEachIndexed
+                    database.withTransaction {
+                        if (currentRead()) update(row.song.copy(liked = true, likedDate = date))
+                    }
+                    if (!currentRead()) return@withContext
+                    com.metrolist.music.catalog.LikeOwners.set(row.id, main.name)
                     added++
                 }
             }
+            if (!currentRead()) return@withContext
+            // The rows standing for this account's likes are its own (not the app's, not another account's).
+            com.metrolist.music.catalog.LikeOwners.setAll(
+                localLiked.filter { song -> catalogOf[song.id]?.let { identity(it) in remoteKeys } == true }.map { it.id },
+                main,
+            )
             // Likes dated later than the account says they were given (an earlier full read put
             // "now" on all of them): their real date back, so a month counts only its own likes.
             val redated = localLiked.mapNotNull { song ->
-                val at = catalogOf[song.id]?.let { likedAt[it] } ?: return@mapNotNull null
+                if (com.metrolist.music.catalog.LikeOwners.ownerOf(song.id, catalogOf[song.id]) != main.name) return@mapNotNull null
+                val at = catalogOf[song.id]?.let { dates[identity(it)] } ?: return@mapNotNull null
                 val own = song.song.likedDate ?: return@mapNotNull null
                 if (own > at) song.song.copy(likedDate = at) else null
             }
-            if (redated.isNotEmpty()) database.withTransaction { redated.forEach { update(it) } }
+            if (redated.isNotEmpty()) database.withTransaction { if (currentRead()) redated.forEach { update(it) } }
             // Gone from the account (not a like made here a moment ago, not with the list cut short).
             var removed = 0
+            if (!currentRead()) return@withContext
             if (complete) {
+                // Only likes known to be this account's go (a local VK track liked before VK was
+                // linked is the app's own, not the account's).
                 val stale = localLiked.filter { song ->
                     val id = catalogOf[song.id] ?: return@filter false
-                    catalog.sourceOf(id) == main && id !in remoteIds &&
+                    !vkChoices.contains(id) && com.metrolist.music.catalog.LikeOwners.isRecorded(song.id) &&
+                        com.metrolist.music.catalog.LikeOwners.ownerOf(song.id, id) == main.name &&
+                        catalog.sourceOf(id) == main && identity(id) !in remoteKeys &&
                         com.metrolist.music.playback.SpotifyLikeCache.recentChoice(id) != true &&
                         (song.song.likedDate ?: now) < now.minusMinutes(RECENT_LIKE_MINUTES)
                 }
                 if (stale.isNotEmpty()) {
-                    database.withTransaction { stale.forEach { update(it.song.copy(liked = false, likedDate = null)) } }
+                    database.withTransaction { if (currentRead()) stale.forEach { update(it.song.copy(liked = false, likedDate = null)) } }
+                    if (!currentRead()) return@withContext
+                    com.metrolist.music.catalog.LikeOwners.forgetAll(stale.map { it.id })
                 }
                 removed = stale.size
             }

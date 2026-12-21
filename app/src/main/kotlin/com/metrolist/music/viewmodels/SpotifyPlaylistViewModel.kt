@@ -96,12 +96,17 @@ constructor(
         }
     }
 
+    private var otherOwner = false
+
     private suspend fun loadPlaylistInternal() {
         _error.value = null
         _allLoaded.value = false
 
         Catalog.playlist(playlistId).onSuccess { pl ->
             _playlist.value = pl
+            otherOwner = Catalog.isEditablePlaylist(playlistId) && pl.owner?.id?.let { owner ->
+                kotlinx.coroutines.withTimeoutOrNull(1500L) { Catalog.spotifyMyId() }?.let { it != owner }
+            } == true
         }.onFailure { e ->
             Timber.e(e, "Failed to load Spotify playlist metadata")
             _error.value = e.message ?: "Failed to load playlist info"
@@ -259,8 +264,15 @@ constructor(
      * kept on this phone instead, as for albums.
      */
     private fun withLocalOrder(items: List<SpotifyPlaylistTrack>): List<SpotifyPlaylistTrack> =
-        if (isEditable) items
-        else com.metrolist.music.playback.TrackOrderStore.apply(context, orderKey, items) { it.track?.id.orEmpty() }
+        if (isEditable && !otherOwner) items
+        else {
+            // Keep the original offsets for paging. Collapse identical neighbours only in
+            // read-only lists, retaining deliberate repeats later in the playlist.
+            val visible = items.filterIndexed { index, item ->
+                index == 0 || item.track?.id.isNullOrBlank() || item.track?.id != items[index - 1].track?.id
+            }
+            if (isEditable) visible else com.metrolist.music.playback.TrackOrderStore.apply(context, orderKey, visible) { it.track?.id.orEmpty() }
+        }
 
     fun moveTrack(fromIndex: Int, toIndex: Int) {
         if (fromIndex == toIndex) return

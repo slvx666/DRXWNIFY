@@ -234,10 +234,10 @@
     <string name="proxy_url">URL прокси</string>
     <string name="restart_to_take_effect">Требуется перезапуск</string>
     <string name="player_and_audio">Плеер и аудио</string>
-    <string name="audio_quality">Качество аудио</string>
+    <string name="audio_quality">Режим воспроизведения</string>
     <string name="audio_quality_auto">Авто</string>
     <string name="audio_quality_high">Высокое</string>
-    <string name="audio_quality_low">Низкое</string>
+    <string name="audio_quality_low">Быстрый старт</string>
     <string name="queue">Очередь</string>
     <string name="persistent_queue">Постоянная очередь</string>
     <string name="persistent_queue_desc">Восстанавливать последнюю очередь при запуске приложения</string>

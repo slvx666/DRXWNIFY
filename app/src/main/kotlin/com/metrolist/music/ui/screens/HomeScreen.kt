@@ -289,7 +289,7 @@ fun CommunityPlaylistCard(
             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         }
 
-    val dbPlaylist by database.playlistByBrowseId(item.playlist.id).collectAsState(initial = null)
+    val dbPlaylist by remember(database, item.playlist.id) { database.playlistByBrowseId(item.playlist.id) }.collectAsState(initial = null)
     val isBookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
 
     Card(
@@ -571,7 +571,7 @@ fun DailyDiscoverCard(
     modifier: Modifier = Modifier,
 ) {
     val database = LocalDatabase.current
-    val playCount by database.getLifetimePlayCount(dailyDiscover.recommendation.id).collectAsState(initial = 0)
+    val playCount by remember(database, dailyDiscover.recommendation.id) { database.getLifetimePlayCount(dailyDiscover.recommendation.id) }.collectAsState(initial = 0)
     val menuState = LocalMenuState.current
     val haptic = LocalHapticFeedback.current
 
@@ -1552,6 +1552,13 @@ fun HomeScreen(
                                         tracks.take(itemsPerPage - 1) + listOf(null) + tracks.drop(itemsPerPage - 1)
                                     val pages = (cells.size + itemsPerPage - 1) / itemsPerPage
                                     val pagerState = rememberPagerState(pageCount = { pages })
+                                    val appContext = LocalContext.current.applicationContext
+                                    LaunchedEffect(tracks, pagerState.settledPage, itemsPerPage, isListenTogetherGuest) {
+                                        if (!isListenTogetherGuest) {
+                                            val visible = cells.drop(pagerState.settledPage * itemsPerPage).take(itemsPerPage)
+                                            com.metrolist.music.resolver.SearchPrefetch.recommendations(appContext, visible.filterNotNull())
+                                        }
+                                    }
                                     val starting by viewModel.forYouStarting.collectAsState()
                                     val diceJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                                     // The radio is usually prepared already and starts at once; the

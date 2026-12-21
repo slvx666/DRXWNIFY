@@ -12,11 +12,15 @@ import androidx.media3.common.MediaMetadata.MEDIA_TYPE_MUSIC
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.ManualQueueEntry
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.ui.utils.resize
 
 val MediaItem.metadata: MediaMetadata?
-    get() = localConfiguration?.tag as? MediaMetadata
+    get() = when (val tag = localConfiguration?.tag) {
+        is ManualQueueEntry -> tag.metadata
+        else -> tag as? MediaMetadata
+    }
 
 fun Song.toMediaItem(): MediaItem {
     val uri = if (song.isLocal && song.localPath != null) song.localPath.toUri() else song.id.toUri()

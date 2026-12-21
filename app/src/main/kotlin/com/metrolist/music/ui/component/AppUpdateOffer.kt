@@ -137,8 +137,11 @@ fun AppUpdateDialog(available: AppUpdater.State.Available, onDismiss: () -> Unit
                     // Everything saved first, so nothing is lost in the move.
                     val file = com.metrolist.music.utils.AppMigration.createBackupFile(context)
                     if (file != null) {
-                        backupModel.backup(context, file)
-                        android.widget.Toast.makeText(context, R.string.migration_backup_saved, android.widget.Toast.LENGTH_LONG).show()
+                        backupModel.backup(context, file) {
+                            android.widget.Toast.makeText(context, R.string.migration_backup_saved, android.widget.Toast.LENGTH_LONG).show()
+                            AppUpdater.startDownloadAndInstall(context, available)
+                        }
+                        return@TextButton
                     }
                 }
                 AppUpdater.startDownloadAndInstall(context, available)

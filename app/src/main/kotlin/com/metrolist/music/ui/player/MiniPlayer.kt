@@ -1152,14 +1152,33 @@ private fun SubscribeButton(
     onSurfaceColor: Color,
 ) {
     val database = LocalDatabase.current
-    // Same row the artist profile uses: Spotify artists are keyed by spotifyId, others by id.
+    val scope = rememberCoroutineScope()
+    // Same row the artist profile uses: Spotify/Yandex artists are keyed by spotifyId, others by id.
     val spotifyRaw = remember(artistId) { com.metrolist.music.utils.ArtistIdentity.spotifyIdOf(artistId) }
     val artistFlow = remember(artistId, spotifyRaw) {
         if (spotifyRaw != null) database.artistBySpotifyIdFlow(spotifyRaw)
         else database.artist(artistId).map { it?.artist }
     }
     val artistEntity by artistFlow.collectAsState(initial = null)
-    val isSubscribed = artistEntity?.bookmarkedAt != null
+    val catalogState by com.metrolist.music.catalog.Catalog.state.collectAsState()
+    val followMap by com.metrolist.music.catalog.Catalog.artistFollowState.collectAsState()
+    val canWriteFollow = remember(spotifyRaw, catalogState) {
+        spotifyRaw != null && com.metrolist.music.catalog.Catalog.canWrite(spotifyRaw)
+    }
+    val catalogFollow = spotifyRaw?.let {
+        if (canWriteFollow) followMap[it] ?: com.metrolist.music.catalog.Catalog.cachedFollowingArtist(it) else null
+    }
+    androidx.compose.runtime.LaunchedEffect(spotifyRaw, catalogState, canWriteFollow) {
+        if (spotifyRaw != null &&
+            canWriteFollow &&
+            com.metrolist.music.catalog.Catalog.cachedFollowingArtist(spotifyRaw) == null
+        ) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.metrolist.music.catalog.Catalog.isFollowingArtist(spotifyRaw)
+            }
+        }
+    }
+    val isSubscribed = catalogFollow ?: (artistEntity?.bookmarkedAt != null)
 
     val currentPresetSub = LocalAppThemePreset.current
     val isSatanic = currentPresetSub == AppThemePreset.SATANIC
@@ -1188,24 +1207,45 @@ private fun SubscribeButton(
         contentAlignment = Alignment.Center,
         modifier =
             buttonModifier.clickable {
+                    val target = !isSubscribed
+                    val previousBookmarkedAt = artistEntity?.bookmarkedAt
+                    val bookmarkedAt = if (target) java.time.LocalDateTime.now() else null
                     database.transaction {
                         val artist = artistEntity
                         if (artist != null) {
-                            update(artist.toggleLike())
+                            if (spotifyRaw != null) {
+                                update(artist.copy(bookmarkedAt = bookmarkedAt))
+                            } else {
+                                update(artist.toggleLike())
+                            }
                         } else {
                             val artistInfo = metadata.artists.firstOrNull { it.id == artistId }
                                 ?: metadata.artists.firstOrNull()
                             artistInfo?.let {
-                                insert(
-                                    ArtistEntity(
-                                        id = spotifyRaw?.let { raw -> "SP_$raw" } ?: (it.id ?: ""),
-                                        name = it.name,
-                                        channelId = null,
-                                        thumbnailUrl = null,
-                                        spotifyId = spotifyRaw,
-                                    ).toggleLike(),
+                                val entity = ArtistEntity(
+                                    id = spotifyRaw?.let { raw -> "SP_$raw" } ?: (it.id ?: ""),
+                                    name = it.name,
+                                    channelId = null,
+                                    thumbnailUrl = null,
+                                    spotifyId = spotifyRaw,
+                                    bookmarkedAt = if (spotifyRaw != null) bookmarkedAt else null,
                                 )
+                                insert(if (spotifyRaw != null) entity else entity.toggleLike())
                             }
+                        }
+                    }
+                    if (spotifyRaw != null && canWriteFollow) {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            com.metrolist.music.catalog.Catalog.setFollowingArtist(spotifyRaw, target)
+                                .onFailure {
+                                    if (com.metrolist.music.catalog.Catalog.cachedFollowingArtist(spotifyRaw) != target) {
+                                        database.artistBySpotifyId(spotifyRaw)?.let { current ->
+                                            if ((current.bookmarkedAt != null) == target) {
+                                                database.update(current.copy(bookmarkedAt = previousBookmarkedAt))
+                                            }
+                                        }
+                                    }
+                                }
                         }
                     }
                 },
@@ -1338,7 +1378,7 @@ private fun FavoriteButton(
 ) {
     val database = LocalDatabase.current
     val playerConnection = LocalPlayerConnection.current ?: return
-    val librarySong by database.song(songId).collectAsState(initial = null)
+    val librarySong by remember(songId) { database.song(songId) }.collectAsState(initial = null)
     // For episodes, show saved state (inLibrary); for songs, show liked state
     val isEpisode = librarySong?.song?.isEpisode == true
     // The same answer as the full player and the menus (see rememberTrackLiked).

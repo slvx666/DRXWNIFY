@@ -515,7 +515,7 @@ private fun ReleaseSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .combinedClickable(
-                                onClick = { if (selection.active) selection.toggle(track.id) else onPlay(i) },
+                                onClick = { if (selection.active) selection.toggle(track.id) else if (!com.metrolist.music.playback.BlockedTracks.isBlocked(track.id)) onPlay(i) },
                                 onLongClick = {
                                     menuState.show {
                                         com.metrolist.music.ui.menu.PlayerMenu(

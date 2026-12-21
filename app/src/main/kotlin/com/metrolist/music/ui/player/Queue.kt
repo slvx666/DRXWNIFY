@@ -798,7 +798,7 @@ fun Queue(
         val mutableQueueWindows = remember { mutableStateListOf<Timeline.Window>() }
         val queueLength =
             remember(queueWindows) {
-                queueWindows.sumOf { it.mediaItem.metadata!!.duration }
+                queueWindows.sumOf { it.mediaItem.metadata?.duration?.coerceAtLeast(0) ?: 0 }
             }
 
         val coroutineScope = rememberCoroutineScope()
@@ -911,6 +911,7 @@ fun Queue(
                     items = mutableQueueWindows,
                     key = { _, item -> item.uid.hashCode() },
                 ) { index, window ->
+                    val metadata = window.mediaItem.metadata ?: return@itemsIndexed
                     ReorderableItem(
                         state = reorderableState,
                         key = window.uid.hashCode(),
@@ -972,7 +973,7 @@ fun Queue(
                                 modifier = Modifier.animateItem(),
                             ) {
                                 MediaMetadataListItem(
-                                    mediaMetadata = window.mediaItem.metadata!!,
+                                    mediaMetadata = metadata,
                                     isSelected = false,
                                     isActive = isActive,
                                     isPlaying = isPlaying && isActive,
@@ -988,7 +989,7 @@ fun Queue(
                                                     onClick = {
                                                         menuState.show {
                                                             QueueMenu(
-                                                                mediaMetadata = window.mediaItem.metadata!!,
+                                                                mediaMetadata = metadata,
                                                                 navController = navController,
                                                                 playerBottomSheetState = playerBottomSheetState,
                                                                 onShowDetailsDialog = {
@@ -1031,6 +1032,7 @@ fun Queue(
                                                     if (inSelectMode) {
                                                         onCheckedChange(window.mediaItem.mediaId !in selection)
                                                     } else if (!isListenTogetherGuest) {
+                                                        if (com.metrolist.music.playback.BlockedTracks.isBlocked(window.mediaItem.mediaId)) return@combinedClickable
                                                         if (index == currentWindowIndex) {
                                                             if (isCasting) {
                                                                 if (castIsPlaying) {
@@ -1101,11 +1103,12 @@ fun Queue(
                         items = automix,
                         key = { _, it -> it.mediaId },
                     ) { index, item ->
+                        val metadata = item.metadata ?: return@itemsIndexed
                         Row(
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             MediaMetadataListItem(
-                                mediaMetadata = item.metadata!!,
+                                mediaMetadata = metadata,
                                 trailingContent = {
                                     if (!isListenTogetherGuest) {
                                         IconButton(
@@ -1144,7 +1147,7 @@ fun Queue(
                                             onLongClick = {
                                                 menuState.show {
                                                     QueueMenu(
-                                                        mediaMetadata = item.metadata!!,
+                                                        mediaMetadata = metadata,
                                                         navController = navController,
                                                         playerBottomSheetState = playerBottomSheetState,
                                                         onShowDetailsDialog = {

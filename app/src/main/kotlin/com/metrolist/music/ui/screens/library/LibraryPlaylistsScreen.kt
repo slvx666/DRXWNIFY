@@ -590,7 +590,7 @@ fun LibraryPlaylistsScreen(
                     }
 
                     // Spotify Liked Songs as a special playlist entry
-                    if (isSpotifyActive && spotifyLikedSongsTotal > 0) {
+                    if (isSpotifyActive && showLiked) {
                         item(key = "spotify_liked_songs") {
                             val likedSongsName = com.metrolist.music.ui.component.catalogLikedSongsTitle()
                             PlaylistListItem(
@@ -816,7 +816,7 @@ fun LibraryPlaylistsScreen(
                     }
 
                     // Spotify Liked Songs as a special playlist entry (grid)
-                    if (isSpotifyActive && spotifyLikedSongsTotal > 0) {
+                    if (isSpotifyActive && showLiked) {
                         item(key = "spotify_liked_songs") {
                             val likedSongsName = com.metrolist.music.ui.component.catalogLikedSongsTitle()
                             PlaylistGridItem(

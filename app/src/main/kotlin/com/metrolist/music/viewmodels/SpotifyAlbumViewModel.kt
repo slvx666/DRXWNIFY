@@ -89,13 +89,14 @@ constructor(
                 }
                 _album.value = album
                 _tracks.value = loaded
+                _isLoading.value = false
                 // Downloaded tracks in it: keep its page for opening offline (also albums downloaded
                 // before pinning existed, the first time they're opened online).
                 if (com.metrolist.music.playback.SpotifyBatchDownload.downloadedMediaIds(database, loaded).isNotEmpty()) {
                     Catalog.pinAlbum(albumId, album)
                 }
                 // The whole album from VK in one go, when VK has it (see AlbumSources).
-                kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                launch(Dispatchers.IO) {
                     runCatching {
                         com.metrolist.music.resolver.AlbumSources.prefetchVkAlbum(
                             albumId, album.name, album.artists.firstOrNull()?.name.orEmpty(), loaded,
@@ -114,7 +115,6 @@ constructor(
                     "SpotifyAlbumDiag",
                     "albumId=$albumId name='${album.name}' artists='$albumArtists' tracks(${loaded.size})=$trackNames",
                 )
-                _isLoading.value = false
             }.onFailure { e ->
                 Timber.e(e, "Failed to load Spotify album: $albumId")
                 // Offline with the pinned copy on screen: nothing failed for the person.

@@ -115,7 +115,8 @@ constructor(
                     SongFilter.DOWNLOADED -> database.downloadedSongs(sortType, descending).map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
                     SongFilter.UPLOADED -> database.uploadedSongs(sortType, descending).map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
                 }
-            }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+            }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun syncLikedSongs() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -176,7 +177,8 @@ constructor(
                     matchesNormalizedQuery(normalizedQuery, artist.artist.name)
                 }
                 .distinctBy { it.id }
-        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun sync() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -227,7 +229,7 @@ constructor(
         _searchQuery.value = query
     }
 
-    val allAlbums =
+    private val loadedAlbums =
         context.dataStore.data
             .map {
                 Pair(
@@ -248,13 +250,19 @@ constructor(
                 }
             }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    /** What the list shows: singles and EPs of fewer than three tracks are left out (the owner's call). */
+    val allAlbums = loadedAlbums
+        .map { albums -> albums.filter { it.album.songCount >= MIN_ALBUM_TRACKS } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
     fun sync() {
         viewModelScope.launch(Dispatchers.IO) { syncUtils.syncLikedAlbums() }
     }
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            allAlbums.collect { albums ->
+            loadedAlbums.collect { albums ->
                 albums
                     .filter {
                         it.album.songCount == 0
@@ -278,6 +286,8 @@ constructor(
         }
     }
 }
+
+private const val MIN_ALBUM_TRACKS = 3
 
 @HiltViewModel
 class LibraryPlaylistsViewModel
@@ -308,7 +318,8 @@ constructor(
             }.distinctUntilChanged()
             .flatMapLatest { (sortType, descending, hideYoutubeShorts) ->
                 database.playlists(sortType, descending).map { it.filterYoutubeShorts(hideYoutubeShorts) }
-            }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+            }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun sync() {
         viewModelScope.launch(Dispatchers.IO) { syncUtils.syncSavedPlaylists() }
@@ -333,12 +344,15 @@ constructor(
     // real count and cover collage instead of a bare grey icon before you open them.
     val likedPreview = com.metrolist.music.catalog.LikedView.likedSongs(database, SongSortType.CREATE_DATE, true)
         .map { songs -> AutoPlaylistPreview(songs.size, songs.take(4).mapNotNull { it.song.thumbnailUrl }) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Lazily, AutoPlaylistPreview())
     val downloadedPreview = database.downloadedSongs(SongSortType.CREATE_DATE, true)
         .map { songs -> AutoPlaylistPreview(songs.size, songs.take(4).mapNotNull { it.song.thumbnailUrl }) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Lazily, AutoPlaylistPreview())
     val uploadedPreview = database.uploadedSongs(SongSortType.CREATE_DATE, true)
         .map { songs -> AutoPlaylistPreview(songs.size, songs.take(4).mapNotNull { it.song.thumbnailUrl }) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Lazily, AutoPlaylistPreview())
 }
 
@@ -422,12 +436,15 @@ constructor(
     // neither a track count nor a cover collage.
     val likedPreview = com.metrolist.music.catalog.LikedView.likedSongs(database, SongSortType.CREATE_DATE, true)
         .map { songs -> AutoPlaylistPreview(songs.size, songs.take(4).mapNotNull { it.song.thumbnailUrl }) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Lazily, AutoPlaylistPreview())
     val downloadedPreview = database.downloadedSongs(SongSortType.CREATE_DATE, true)
         .map { songs -> AutoPlaylistPreview(songs.size, songs.take(4).mapNotNull { it.song.thumbnailUrl }) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Lazily, AutoPlaylistPreview())
     val uploadedPreview = database.uploadedSongs(SongSortType.CREATE_DATE, true)
         .map { songs -> AutoPlaylistPreview(songs.size, songs.take(4).mapNotNull { it.song.thumbnailUrl }) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Lazily, AutoPlaylistPreview())
 
     var artists =
@@ -455,7 +472,8 @@ constructor(
                     .filterExplicit(hideExplicit)
                     .filterVideoSongs(hideVideoSongs)
             }
-        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     var playlists = context.dataStore.data
         .map { it[HideYoutubeShortsKey] ?: false }
         .distinctUntilChanged()
@@ -553,7 +571,8 @@ constructor(
         val apiIds = apiChannels.map { it.id }.toSet()
         val uniqueLocalChannels = localAsArtistItems.filter { it.id !in apiIds }
         apiChannels + uniqueLocalChannels
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     // Downloaded podcast episodes
     val downloadedEpisodes =

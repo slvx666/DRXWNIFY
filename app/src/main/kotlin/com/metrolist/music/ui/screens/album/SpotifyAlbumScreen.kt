@@ -57,7 +57,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.only
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -277,20 +282,49 @@ fun SpotifyAlbumScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    Text(
-                        text = album?.artists?.joinToString { it.name } ?: "",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val headerArtists = album?.artists.orEmpty()
+                    if (headerArtists.isNotEmpty()) {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(
+                                    style = MaterialTheme.typography.bodyMedium
+                                        .copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        .toSpanStyle(),
+                                ) {
+                                    headerArtists.forEachIndexed { index, artist ->
+                                        val artistId = artist.id
+                                        if (!artistId.isNullOrBlank()) {
+                                            val link = LinkAnnotation.Clickable(artistId) {
+                                                navController.navigate("spotify_artist/$artistId")
+                                            }
+                                            withLink(link) {
+                                                append(artist.name)
+                                            }
+                                        } else {
+                                            append(artist.name)
+                                        }
+                                        if (index != headerArtists.lastIndex) {
+                                            append(", ")
+                                        }
+                                    }
+                                }
+                            },
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
 
+                    val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs.toLong() } }
                     val metaInfo = buildList {
                         album?.albumType?.replaceFirstChar { it.uppercase() }?.let { add(it) }
                         com.metrolist.music.playback.SpotifyPlays.releaseDate(album?.releaseDate)?.let { add(it) }
                         if (tracks.isNotEmpty()) {
                             add(pluralStringResource(R.plurals.n_song, tracks.size, tracks.size))
+                            if (totalDurationMs > 0) {
+                                add(makeTimeString(totalDurationMs))
+                            }
                         }
                     }
                     if (metaInfo.isNotEmpty()) {
@@ -302,8 +336,12 @@ fun SpotifyAlbumScreen(
                     }
                     // The album's genres (a tap opens the genre's playlist).
                     com.metrolist.music.ui.screens.friends.AlbumGenreTags(
-                        artistName = album?.artists?.firstOrNull()?.name,
+                        artistName = album?.artists?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                            ?: tracks.firstOrNull()?.artists?.firstOrNull()?.name,
                         albumName = album?.name,
+                        artistId = album?.artists?.firstOrNull()?.id?.takeIf { it.isNotBlank() }
+                            ?: tracks.firstOrNull()?.artists?.firstOrNull()?.id,
+                        year = album?.releaseDate?.take(4)?.takeIf { it.toIntOrNull() != null },
                         modifier = Modifier.padding(top = 8.dp),
                     )
 
@@ -560,6 +598,7 @@ fun SpotifyAlbumScreen(
                                     selection.toggle(track.id)
                                     return@combinedClickable
                                 }
+                                if (com.metrolist.music.playback.BlockedTracks.isBlocked(track.id)) return@combinedClickable
                                 val albumId = album?.id ?: return@combinedClickable
                                 playerConnection.playQueue(
                                     SpotifyPlaylistQueue(

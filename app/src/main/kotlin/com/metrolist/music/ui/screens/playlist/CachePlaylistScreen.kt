@@ -95,6 +95,7 @@ import com.metrolist.music.ui.menu.CachePlaylistMenu
 import com.metrolist.music.ui.menu.SelectionSongMenu
 import com.metrolist.music.ui.menu.SongMenu
 import com.metrolist.music.ui.utils.backToMain
+import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.viewmodels.CachePlaylistViewModel
@@ -523,9 +524,16 @@ private fun CachePlaylistHeader(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Metadata - Song Count
+        // Metadata - Song Count • Duration
+        val totalDuration = remember(songs) { songs.sumOf { it.song.duration.coerceAtLeast(0).toLong() } }
         Text(
-            text = pluralStringResource(R.plurals.n_song, songs.size, songs.size),
+            text = buildString {
+                append(pluralStringResource(R.plurals.n_song, songs.size, songs.size))
+                if (totalDuration > 0) {
+                    append(" • ")
+                    append(makeTimeString(totalDuration * 1000L))
+                }
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
         )

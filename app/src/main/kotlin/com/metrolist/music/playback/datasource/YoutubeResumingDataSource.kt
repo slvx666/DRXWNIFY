@@ -31,14 +31,18 @@ import androidx.media3.datasource.TransferListener
 @UnstableApi
 class YoutubeResumingDataSource(
     private val upstream: DataSource,
-    /** A fresh address for the same video and format, or null when there is none. */
-    private val freshAddress: (key: String?, old: Uri) -> Uri?,
+    /**
+     * A fresh address for the same video and format, or null when there is none. [refused] is true
+     * when googlevideo answered the old address with a refusal (403 / empty answer past the start):
+     * the preview cap of the client that gave it, not a dropped connection.
+     */
+    private val freshAddress: (key: String?, old: Uri, refused: Boolean) -> Uri?,
     private val onResumed: (key: String?, position: Long) -> Unit = { _, _ -> },
 ) : DataSource {
 
     class Factory(
         private val upstreamFactory: DataSource.Factory,
-        private val freshAddress: (key: String?, old: Uri) -> Uri?,
+        private val freshAddress: (key: String?, old: Uri, refused: Boolean) -> Uri?,
         private val onResumed: (key: String?, position: Long) -> Unit = { _, _ -> },
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource =
@@ -76,6 +80,11 @@ class YoutubeResumingDataSource(
         watching = isYoutube(dataSpec.uri)
         if (!watching) return upstream.open(dataSpec)
         fileLength = clenOf(dataSpec.uri) ?: UNSET
+        val knownEnd = endOf(dataSpec)
+        if (knownEnd == dataSpec.position) return 0
+        if (knownEnd != UNSET && knownEnd < dataSpec.position) {
+            throw java.io.EOFException("Requested position beyond the end of the YouTube stream")
+        }
         openPiece(dataSpec.position, renewOnFailure = dataSpec.position > 0)
         val end = endOf(dataSpec)
         return if (end == UNSET) UNSET else end - dataSpec.position
@@ -83,6 +92,7 @@ class YoutubeResumingDataSource(
 
     /** Where the asked range ends (exclusive), or unset while the file's length is not known. */
     private fun endOf(spec: DataSpec): Long = when {
+        spec.length != UNSET && fileLength != UNSET -> minOf(spec.position + spec.length, fileLength)
         spec.length != UNSET -> spec.position + spec.length
         fileLength != UNSET -> fileLength
         else -> UNSET
@@ -114,16 +124,27 @@ class YoutubeResumingDataSource(
             if (!renewOnFailure) throw e
             if (e is HttpDataSource.InvalidResponseCodeException) {
                 if (e.responseCode in 500..599) throw e
-                if (e.responseCode == 416 && (fileLength == UNSET || spec.position >= fileLength)) throw e
+                if (e.responseCode == 416 && totalFrom(e.headerFields) == spec.position && fileLength == UNSET) {
+                    fileLength = spec.position
+                    return 0
+                }
             }
-            val fresh = renew(spec) ?: throw e
+            val refused = e is HttpDataSource.InvalidResponseCodeException && e.responseCode in 400..499
+            val fresh = renew(spec, refused) ?: throw e
             return openAt(fresh, renewOnFailure = true)
         }
         address = spec.uri
-        totalFrom(upstream.responseHeaders)?.let { fileLength = it }
+        totalFrom(upstream.responseHeaders)?.let { total ->
+            if (fileLength != UNSET && fileLength != total && spec.position > 0) {
+                runCatching { upstream.close() }
+                val fresh = if (renewOnFailure) renew(spec, refused = true) else null
+                return openAt(fresh ?: throw java.io.IOException("YouTube range changed the file length"), true)
+            }
+            fileLength = total
+        }
         // An empty answer while the file goes on: the address is spent.
         if (length == 0L && (fileLength == UNSET || spec.position < fileLength)) {
-            renew(spec)?.let { fresh ->
+            renew(spec, refused = true)?.let { fresh ->
                 runCatching { upstream.close() }
                 return openAt(fresh, renewOnFailure = true)
             }
@@ -140,20 +161,15 @@ class YoutubeResumingDataSource(
             val end = endOf(spec)
             if (end != UNSET && reached >= end) return C.RESULT_END_OF_INPUT
             if (!pieceOpen) {
-                try {
-                    openPiece(reached, renewOnFailure = true)
-                } catch (e: HttpDataSource.InvalidResponseCodeException) {
-                    // Past the last byte of a file whose length nobody stated: that was the end.
-                    if (e.responseCode == 416 && end == UNSET) return C.RESULT_END_OF_INPUT
-                    throw e
-                }
+                openPiece(reached, renewOnFailure = true)
+                if (endOf(spec) == reached) return C.RESULT_END_OF_INPUT
             }
             val n = try {
                 upstream.read(buffer, offset, length)
             } catch (e: java.io.IOException) {
                 // The connection dropped in the middle of the piece (mobile networks, a spent address
                 // closing it): read on from the same byte with a fresh address.
-                if (!resumeFromHere()) throw e
+                if (!resumeFromHere(refused = false)) throw e
                 continue
             }
             if (n != C.RESULT_END_OF_INPUT) {
@@ -166,18 +182,22 @@ class YoutubeResumingDataSource(
             if (endNow != UNSET && reached >= endNow) return C.RESULT_END_OF_INPUT
             if (pieceRead < pieceLength) {
                 // Fewer bytes than the answer promised: cut off on the way, the address is spent.
-                if (!resumeFromHere()) throw java.io.EOFException("YouTube piece cut off at $reached and no fresh address")
+                // This is a YouTube preview cap, not an ordinary connection reset. Cool down the
+                // client that served it so the fresh address comes from another client; otherwise
+                // that client can return the same short range at the same byte indefinitely.
+                if (!resumeFromHere(refused = true)) throw java.io.EOFException("YouTube piece cut off at $reached and no fresh address")
                 continue
             }
-            // The piece is whole. A last piece shorter than asked, of a file with no stated length, was the end.
-            if (endNow == UNSET && pieceLength < PIECE) return C.RESULT_END_OF_INPUT
+            if (pieceRead == 0L) {
+                throw java.io.EOFException("Empty YouTube range at $reached")
+            }
             runCatching { upstream.close() }
             pieceOpen = false
         }
     }
 
     /** Reopens at the byte reached, with a fresh address; false when there is none. */
-    private fun resumeFromHere(): Boolean {
+    private fun resumeFromHere(refused: Boolean): Boolean {
         val spec = origin ?: return false
         val at = spec.position + read
         val end = endOf(spec)
@@ -185,17 +205,17 @@ class YoutubeResumingDataSource(
         runCatching { upstream.close() }
         pieceOpen = false
         val stale = spec.buildUpon().setUri(address ?: spec.uri).setPosition(at).build()
-        val fresh = renew(stale) ?: return false
+        val fresh = renew(stale, refused) ?: return false
         address = fresh.uri
         return runCatching { openPiece(at, renewOnFailure = true) }.isSuccess.also { ok ->
             if (ok) onResumed(spec.key, at)
         }
     }
 
-    private fun renew(at: DataSpec): DataSpec? {
+    private fun renew(at: DataSpec, refused: Boolean): DataSpec? {
         if (freshTries >= MAX_FRESH) return null
         freshTries++
-        val uri = runCatching { freshAddress(at.key, at.uri) }.getOrNull() ?: return null
+        val uri = runCatching { freshAddress(at.key, at.uri, refused) }.getOrNull() ?: return null
         return at.withUri(uri)
     }
 

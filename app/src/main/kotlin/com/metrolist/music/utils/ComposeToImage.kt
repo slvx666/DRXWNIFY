@@ -254,7 +254,7 @@ object ComposeToImage {
         canvas.drawOval(logoBoxRect, logoBgPaint)
         
         // Draw Logo Icon
-        val rawLogo = context.getDrawable(R.drawable.small_icon)?.toBitmap()
+        val rawLogo = context.getDrawable(R.drawable.ic_stat_dx)?.toBitmap()
         rawLogo?.let {
             val logoPaint = Paint().apply {
                 // If background is gradient/blur, tint might be tricky. 

@@ -333,21 +333,6 @@ fun BottomSheetPlayer(
     val likeBlocked = false
     val currentSong by playerConnection.currentSong.collectAsState(initial = null)
 
-    // A track liked directly on Spotify (not via the app) has no local `liked` flag, so also light the
-    // heart when the current track's Spotify id is in the shared like cache.
-    val spotifyLikedSet by com.metrolist.music.playback.SpotifyLikeCache.liked.collectAsState()
-    val currentSpotifyLikeId = remember(mediaMetadata?.id) {
-        mediaMetadata?.id?.let { com.metrolist.music.playback.SpotifyMetadataRegistry.get(it)?.id }
-    }
-    LaunchedEffect(currentSpotifyLikeId) {
-        currentSpotifyLikeId?.let { com.metrolist.music.playback.SpotifyLikeCache.ensureLoaded(listOf(it)) }
-    }
-    val spotifyLiked = currentSpotifyLikeId != null && (
-        spotifyLikedSet.contains(currentSpotifyLikeId) ||
-            com.metrolist.music.playback.SpotifyMetadataRegistry.get(mediaMetadata?.id ?: "")
-                ?.let { com.metrolist.music.playback.SpotifyLikeCache.isSongLiked(it, spotifyLikedSet) } == true
-        )
-
     val automix by playerConnection.service.automixItems.collectAsState()
     val repeatMode by playerConnection.repeatMode.collectAsState()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsState()
@@ -941,6 +926,78 @@ fun BottomSheetPlayer(
         val controlsContent: @Composable ColumnScope.(MediaMetadata) -> Unit = controlsContent@{ mediaMetadata ->
             val preset = com.metrolist.music.ui.theme.LocalAppThemePreset.current
             var artistsSheet by remember { mutableStateOf<List<Pair<String, String?>>?>(null) }
+            val openTrackAlbum: () -> Unit = {
+                // Spotify albums must open the Spotify album screen: sending a
+                // Spotify id to the YouTube album/ route returned browse 400
+                // (why tapping the title "did nothing"). When the item carries no
+                // album, recover it from the originating Spotify track.
+                val albumId = mediaMetadata.album?.id
+                when {
+                    albumId != null && albumId.isSpotifyId() -> {
+                        state.collapseSoft()
+                        navController.navigate("spotify_album/${albumId.stripSpotifyPrefix()}")
+                    }
+                    // Older rows stored the bare 22-char Spotify album id.
+                    albumId != null && albumId.matches(Regex("^[0-9A-Za-z]{22}$")) -> {
+                        state.collapseSoft()
+                        navController.navigate("spotify_album/$albumId")
+                    }
+                    albumId != null && albumId.startsWith("MPRE") -> {
+                        state.collapseSoft()
+                        navController.navigate("album/$albumId")
+                    }
+                    else -> scope.launch {
+                        val sid = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.metrolist.music.playback.SpotifyMetadataRegistry.get(mediaMetadata.id)?.album?.id
+                                ?: database.getSongByIdBlocking(mediaMetadata.id)?.song?.albumId
+                                    ?.takeIf { it.isSpotifyId() }?.stripSpotifyPrefix()
+                                ?: database.getSpotifyMatchByYouTubeId(mediaMetadata.id)?.spotifyId
+                                    ?.let { com.metrolist.music.catalog.Catalog.getTrack(it).getOrNull()?.album?.id }
+                        }?.takeIf { it.isNotBlank() }
+                        when {
+                            sid != null -> {
+                                state.collapseSoft()
+                                navController.navigate("spotify_album/$sid")
+                            }
+                            albumId != null -> {
+                                state.collapseSoft()
+                                navController.navigate("album/$albumId")
+                            }
+                            // A VK upload: its album is looked up on a page that shows it.
+                            else -> {
+                                val artist = mediaMetadata.artists.joinToString { it.name }
+                                val query = listOf(artist, mediaMetadata.title).filter(String::isNotBlank).joinToString(" ")
+                                val route = vkFullIdOf(mediaMetadata.id)?.let { vk ->
+                                    com.metrolist.music.ui.screens.vk.vkGoRoute(false, vk, mediaMetadata.title, artist)
+                                } ?: "search/${java.net.URLEncoder.encode(query, "UTF-8")}"
+                                state.collapseSoft()
+                                navController.navigate(route)
+                            }
+                        }
+                    }
+                }
+            }
+            val openTrackArtists: () -> Unit = {
+                val links = playerArtistLinks(mediaMetadata)
+                val vk = vkFullIdOf(mediaMetadata.id)
+                val name = links.joinToString { it.first }
+                val id = links.singleOrNull()?.second
+                when {
+                    links.size > 1 && links.any { !it.second.isNullOrBlank() } -> artistsSheet = links
+                    !id.isNullOrBlank() -> {
+                        state.collapseSoft()
+                        navController.navigate(artistRoute(id))
+                    }
+                    vk != null -> {
+                        state.collapseSoft()
+                        navController.navigate(com.metrolist.music.ui.screens.vk.vkGoRoute(true, vk, mediaMetadata.title, name))
+                    }
+                    name.isNotBlank() -> {
+                        state.collapseSoft()
+                        navController.navigate("search/${java.net.URLEncoder.encode(name, "UTF-8")}")
+                    }
+                }
+            }
             artistsSheet?.let { list ->
                 ArtistsSheet(
                     artists = list,
@@ -991,26 +1048,8 @@ fun BottomSheetPlayer(
                     onSeekNext = playerConnection::seekToNext,
                     onToggleShuffle = { playerConnection.player.shuffleModeEnabled = !shuffleModeEnabled },
                     onToggleRepeat = { playerConnection.player.toggleRepeatMode() },
-                    onTitleClick = {
-                        val albumId = mediaMetadata.album?.id
-                        if (albumId != null) {
-                            state.collapseSoft()
-                            navController.navigate("album/$albumId")
-                        }
-                    },
-                    onArtistClick = {
-                        // One artist opens at once; several come up in a sheet, top to bottom as in the line.
-                        val links = playerArtistLinks(mediaMetadata)
-                        val withIds = links.filter { !it.second.isNullOrBlank() }
-                        if (links.size > 1 && withIds.isNotEmpty()) {
-                            artistsSheet = links
-                        } else {
-                            withIds.firstOrNull()?.second?.let { id ->
-                                state.collapseSoft()
-                                navController.navigate(artistRoute(id))
-                            }
-                        }
-                    },
+                    onTitleClick = openTrackAlbum,
+                    onArtistClick = openTrackArtists,
                     onTitleLongClick = {
                         val clip = ClipData.newPlainText(copiedTitleStr, mediaMetadata.title)
                         clipboardManager.setPrimaryClip(clip)
@@ -1063,26 +1102,8 @@ fun BottomSheetPlayer(
                     onSeekNext = playerConnection::seekToNext,
                     onToggleShuffle = { playerConnection.player.shuffleModeEnabled = !shuffleModeEnabled },
                     onToggleRepeat = { playerConnection.player.toggleRepeatMode() },
-                    onTitleClick = {
-                        val albumId = mediaMetadata.album?.id
-                        if (albumId != null) {
-                            state.collapseSoft()
-                            navController.navigate("album/$albumId")
-                        }
-                    },
-                    onArtistClick = {
-                        // One artist opens at once; several come up in a sheet, top to bottom as in the line.
-                        val links = playerArtistLinks(mediaMetadata)
-                        val withIds = links.filter { !it.second.isNullOrBlank() }
-                        if (links.size > 1 && withIds.isNotEmpty()) {
-                            artistsSheet = links
-                        } else {
-                            withIds.firstOrNull()?.second?.let { id ->
-                                state.collapseSoft()
-                                navController.navigate(artistRoute(id))
-                            }
-                        }
-                    },
+                    onTitleClick = openTrackAlbum,
+                    onArtistClick = openTrackArtists,
                     onTitleLongClick = {
                         val clip = ClipData.newPlainText(copiedTitleStr, mediaMetadata.title)
                         clipboardManager.setPrimaryClip(clip)
@@ -1175,54 +1196,7 @@ fun BottomSheetPlayer(
                                         enabled = true,
                                         indication = null,
                                         interactionSource = remember { MutableInteractionSource() },
-                                        onClick = {
-                                            // Spotify albums must open the Spotify album screen: sending a
-                                            // Spotify id to the YouTube album/ route returned browse 400
-                                            // (why tapping the title "did nothing"). When the item carries no
-                                            // album, recover it from the originating Spotify track.
-                                            val albumId = mediaMetadata.album?.id
-                                            when {
-                                                albumId != null && albumId.isSpotifyId() -> {
-                                                    state.collapseSoft()
-                                                    navController.navigate("spotify_album/${albumId.stripSpotifyPrefix()}")
-                                                }
-                                                // Older rows stored the bare 22-char Spotify album id.
-                                                albumId != null && albumId.matches(Regex("^[0-9A-Za-z]{22}$")) -> {
-                                                    state.collapseSoft()
-                                                    navController.navigate("spotify_album/$albumId")
-                                                }
-                                                albumId != null && albumId.startsWith("MPRE") -> {
-                                                    state.collapseSoft()
-                                                    navController.navigate("album/$albumId")
-                                                }
-                                                else -> scope.launch {
-                                                    val sid = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                        com.metrolist.music.playback.SpotifyMetadataRegistry.get(mediaMetadata.id)?.album?.id
-                                                            ?: database.getSongByIdBlocking(mediaMetadata.id)?.song?.albumId
-                                                                ?.takeIf { it.isSpotifyId() }?.stripSpotifyPrefix()
-                                                            ?: database.getSpotifyMatchByYouTubeId(mediaMetadata.id)?.spotifyId
-                                                                ?.let { com.metrolist.music.catalog.Catalog.getTrack(it).getOrNull()?.album?.id }
-                                                    }?.takeIf { it.isNotBlank() }
-                                                    when {
-                                                        sid != null -> {
-                                                            state.collapseSoft()
-                                                            navController.navigate("spotify_album/$sid")
-                                                        }
-                                                        albumId != null -> {
-                                                            state.collapseSoft()
-                                                            navController.navigate("album/$albumId")
-                                                        }
-                                                        // A VK upload: its album is looked up on a page that shows it.
-                                                        else -> vkFullIdOf(mediaMetadata.id)?.let { vk ->
-                                                            state.collapseSoft()
-                                                            navController.navigate(
-                                                                com.metrolist.music.ui.screens.vk.vkGoRoute(false, vk, mediaMetadata.title, mediaMetadata.artists.joinToString { it.name }),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        },
+                                        onClick = openTrackAlbum,
                                         onLongClick = {
                                             val clip = ClipData.newPlainText(copiedTitleStr, title)
                                             clipboardManager.setPrimaryClip(clip)
@@ -1313,7 +1287,11 @@ fun BottomSheetPlayer(
                                                             .firstOrNull()
                                                             ?.let { ann ->
                                                                 val artistId = ann.item
-                                                                if (artistId.isNotBlank()) {
+                                                                if (artistId.isBlank()) {
+                                                                    val name = annotatedString.text.substring(ann.start, ann.end)
+                                                                    state.collapseSoft()
+                                                                    navController.navigate("search/${java.net.URLEncoder.encode(name, "UTF-8")}")
+                                                                } else {
                                                                     state.collapseSoft()
                                                                     if (artistId.isSpotifyId()) {
                                                                         navController.navigate("spotify_artist/${artistId.stripSpotifyPrefix()}")

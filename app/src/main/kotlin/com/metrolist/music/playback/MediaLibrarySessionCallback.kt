@@ -27,7 +27,6 @@ import coil3.imageLoader
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.SettableFuture
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
@@ -146,7 +145,19 @@ constructor(
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo
     ): ListenableFuture<MediaItemsWithStartPosition> {
-        return SettableFuture.create<MediaItemsWithStartPosition>()
+        // A never-completed future leaves headset and notification Play hanging
+        // during cold startup. Let the service finish its own filtered restore.
+        return scope.future {
+            withTimeoutOrNull(5_000L) { service.awaitRestoredQueue() }
+                ?: throw UnsupportedOperationException("Queue restore timed out")
+            val player = mediaSession.player
+            if (player.mediaItemCount == 0) throw UnsupportedOperationException("No saved queue")
+            MediaItemsWithStartPosition(
+                (0 until player.mediaItemCount).map { player.getMediaItemAt(it) },
+                player.currentMediaItemIndex,
+                player.currentPosition,
+            )
+        }
     }
 
     override fun onGetLibraryRoot(

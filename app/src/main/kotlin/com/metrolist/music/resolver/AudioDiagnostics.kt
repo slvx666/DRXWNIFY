@@ -116,6 +116,9 @@ object AudioDiagnostics {
         /** No enabled source had the track. */
         NOT_FOUND,
 
+        /** One or more sources failed to answer; availability is not known yet. */
+        TEMPORARILY_UNAVAILABLE,
+
         /** Every audio source is switched off. */
         ALL_SOURCES_DISABLED,
 

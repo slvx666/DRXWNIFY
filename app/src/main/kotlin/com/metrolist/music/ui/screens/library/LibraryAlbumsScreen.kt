@@ -154,7 +154,11 @@ fun LibraryAlbumsScreen(
 
     val filteredAlbums = remember(albums, hideExplicit, normalizedQuery) {
         val visibleAlbums = if (hideExplicit) albums.filter { !it.album.explicit } else albums
+        // Albums and EPs only: a release of fewer than three tracks is a single (owner, 2026-12-08).
         visibleAlbums.filter { album ->
+            album.album.songCount <= 0 ||
+                album.album.songCount >= com.metrolist.music.viewmodels.SpotifyLibraryViewModel.MIN_ALBUM_TRACKS
+        }.filter { album ->
             val artistNames = album.artists.map { it.name }.toTypedArray()
             matchesNormalizedQuery(normalizedQuery, album.album.title, *artistNames)
         }.distinctBy { it.id }

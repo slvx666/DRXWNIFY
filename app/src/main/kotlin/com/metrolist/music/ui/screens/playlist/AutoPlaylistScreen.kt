@@ -143,17 +143,6 @@ fun AutoPlaylistScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    // With an account linked, a liked track its catalog doesn't have says so (see CrossCatalog).
-    val missingInAccount by com.metrolist.music.catalog.CrossCatalog.missing.collectAsState()
-    val localOnly by viewModel.localOnlyIds.collectAsState()
-    val catalogSource = com.metrolist.music.catalog.Catalog.state.collectAsState().value.source
-    val notInAccountMark = when (catalogSource) {
-        com.metrolist.music.constants.MetadataSource.YANDEX -> stringResource(R.string.not_in_yandex)
-        com.metrolist.music.constants.MetadataSource.SPOTIFY -> stringResource(R.string.not_in_spotify)
-        com.metrolist.music.constants.MetadataSource.VK -> stringResource(R.string.not_in_vk)
-        com.metrolist.music.constants.MetadataSource.YOUTUBE -> stringResource(R.string.not_in_youtube)
-        null -> null
-    }
     val playlist =
         when (viewModel.playlist) {
             // Every heart in the app, named as in the library.
@@ -163,7 +152,7 @@ fun AutoPlaylistScreen(
             else -> stringResource(R.string.offline)
         }
 
-    val songs by viewModel.likedSongs.collectAsState(null)
+    val songs by viewModel.likedSongs.collectAsState()
     // While this list is open, a track of it queued by hand goes on with the list once the queue runs out on it.
     com.metrolist.music.playback.OpenListEffect { mediaId ->
         val list = songs ?: return@OpenListEffect null
@@ -527,7 +516,9 @@ fun AutoPlaylistScreen(
             state = state,
             contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
         ) {
-            if (songs != null) {
+            if (songs == null) {
+                item { androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+            } else {
                 if (songs!!.isEmpty()) {
                     item(key = "empty_placeholder") {
                         EmptyPlaceholder(
@@ -593,8 +584,7 @@ fun AutoPlaylistScreen(
 
                         SongListItem(
                             song = song,
-                            subtitleOverride = notInAccountMark?.takeIf { "s:${song.id}" in missingInAccount || song.id in localOnly }
-                                ?.let { "$it • ${song.artists.joinToString { a -> a.name }}" },
+                            showLikedIcon = viewModel.playlist !in setOf("liked", "local_liked"),
                             isActive = song.song.id == mediaMetadata?.id,
                             isPlaying = isPlaying,
                             showInLibraryIcon = true,

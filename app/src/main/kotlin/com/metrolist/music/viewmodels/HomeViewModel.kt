@@ -41,6 +41,7 @@ import com.metrolist.music.constants.YandexAccessTokenKey
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withTimeoutOrNull
 import com.metrolist.music.catalog.Catalog
+import com.metrolist.music.constants.MetadataSource
 import com.metrolist.music.constants.ArtistSortType
 import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.db.MusicDatabase
@@ -274,7 +275,7 @@ class HomeViewModel @Inject constructor(
 
     private suspend fun getDailyDiscover() {
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        val likedSongs = database.likedSongsByCreateDateAsc().first()
+        val likedSongs = com.metrolist.music.catalog.LikedView.recommendationLikes(database, com.metrolist.music.constants.SongSortType.CREATE_DATE, false).first()
         if (likedSongs.isEmpty()) return
 
         val seeds = likedSongs.shuffled().distinctBy { it.id }.take(5)
@@ -336,11 +337,12 @@ class HomeViewModel @Inject constructor(
                     if (endpoint != null) {
                         YouTube.related(endpoint).onSuccess { page ->
                             // Convert YouTube songs to local Song format if they exist in database
-                            page.songs.take(10).forEach { ytSong ->
-                                database.song(ytSong.id).first()?.let { localSong ->
-                                    if (!hideVideoSongs || !localSong.song.isVideo) {
-                                        ytSimilarSongs.add(localSong)
-                                    }
+                            val ids = page.songs.take(10).map { it.id }
+                            if (ids.isNotEmpty()) {
+                                val local = database.getSongsByIds(ids).associateBy { it.id }
+                                // IN does not preserve the provider's ranking.
+                                ids.mapNotNull(local::get).filterTo(ytSimilarSongs) {
+                                    !hideVideoSongs || !it.song.isVideo
                                 }
                             }
                         }
@@ -503,6 +505,8 @@ class HomeViewModel @Inject constructor(
         mapper: com.metrolist.music.playback.SpotifyYouTubeMapper,
     ): com.metrolist.music.playback.queues.SpotifyPagedQueue? {
         starterRadio(null, mapper)?.let { return it }
+        val source = Catalog.source
+        if (source != homeSource) return null
         val session = preparedSession?.also { preparedSession = null } ?: newRadioSession()
         val first = if (session.ready() >= DICE_FIRST_TRACKS) {
             session.next(DICE_FIRST_TRACKS, waitMs = 0)
@@ -516,6 +520,7 @@ class HomeViewModel @Inject constructor(
                 forYouStarting.value = false
             }
         }
+        if (source != Catalog.source) { session.close(); return null }
         prepareRadio()
         val start = first.ifEmpty { diceFallback() }.ifEmpty {
             session.close()
@@ -537,7 +542,7 @@ class HomeViewModel @Inject constructor(
         val covers = forYou.value.orEmpty().drop(DICE_FIRST_PAGE).shuffled().take(DICE_FIRST_TRACKS)
         if (covers.isNotEmpty()) return covers
         val source = com.metrolist.music.catalog.Catalog.source ?: return emptyList()
-        return com.metrolist.music.catalog.LikedSongsCache.peek(source.name)?.tracks.orEmpty()
+        return com.metrolist.music.catalog.LikedSongsCache.peek(source.name)?.tracks.orEmpty().filter { Catalog.sourceOf(it.id) == source }
             .filter { it.id.isNotEmpty() && !it.isLocal }
             .shuffled().take(DICE_FIRST_TRACKS)
     }
@@ -576,15 +581,16 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun loadStarterPicks(hideExplicit: Boolean) {
+        // Starter picks serve guests only. A linked account owns the entire feed.
+        if (Catalog.source != null) return
         val starter = com.metrolist.music.home.StarterPicks
         val plays = database.eventCount().first()
-        // Likes and follows count wherever they were made: here, or in a linked Spotify, Yandex Music
-        // or VK account. A track liked in two places counts once.
+        // This path is only for guests.
         val account = withTimeoutOrNull(ACCOUNT_LIKES_WAIT_MS) { com.metrolist.music.catalog.AccountLikes.all() }
             ?: com.metrolist.music.catalog.AccountLikes.lastKnown()
         val likes = com.metrolist.music.catalog.AccountLikes
         val likedKeys = HashSet<String>()
-        database.likedSongs(com.metrolist.music.constants.SongSortType.CREATE_DATE, true).first().forEach {
+        com.metrolist.music.catalog.LikedView.recommendationLikes(database, com.metrolist.music.constants.SongSortType.CREATE_DATE, true).first().forEach {
             likedKeys += likes.trackKey(it.artists.firstOrNull()?.name.orEmpty(), it.song.title)
         }
         account.tracks.forEach { likedKeys += likes.trackKey(it.artist, it.title) }
@@ -593,12 +599,14 @@ class HomeViewModel @Inject constructor(
         account.artists.forEach { followedKeys += likes.artistKey(it) }
         val isNewcomer = starter.isNewcomer(plays = plays, liked = likedKeys.size, followed = followedKeys.size)
         Timber.i("home: %d listens, %d liked, %d followed → newcomer %s", plays, likedKeys.size, followedKeys.size, isNewcomer)
+        if (Catalog.source != null) return
         val wasNewcomer = newcomer.value
         newcomer.value = isNewcomer
         homePrefs.edit().putBoolean("newcomer", isNewcomer).apply()
         // Just grown out of it: loadForYou skipped its squares this time, so they come now.
         if (wasNewcomer && !isNewcomer) loadForYou(hideExplicit)
         val shown = if (isNewcomer) starter.build(context, hideExplicit) else null
+        if (Catalog.source != null) return
         starterPicks.value = shown
         // A newcomer's "For you" is the site's squares, in the usual grid with its dice.
         if (shown != null) forYou.value = withOwnPicks(shown.grid, starter.personalShare(plays), hideExplicit).ifEmpty { null }
@@ -630,35 +638,38 @@ class HomeViewModel @Inject constructor(
     private suspend fun loadForYou(hideExplicit: Boolean) {
         // A newcomer's squares are the starter ones (set by loadStarterPicks), not these.
         if (newcomer.value) return
+        val main = Catalog.source
         // The squares from last time show at once: building new ones can take longer than the
         // section's time limit (Spotify's mixes, a slow network), and the grid then stayed missing.
-        if (forYou.value == null) savedForYou()?.let { forYou.value = it }
+        if (forYou.value == null) savedForYou(main)?.let { if (main == Catalog.source) forYou.value = it }
         // Right after launch the account often isn't signed in yet (the network or VPN still coming
         // up): the build came back empty and the squares stayed missing until a pull to refresh.
         // A few more tries, a little apart, while the old squares (if any) stay on screen.
         var built = com.metrolist.music.playback.ForYouRecommender.build(database, hideExplicit)
         for (waitMs in FOR_YOU_RETRY_MS) {
+            if (Catalog.source != main) return
             if (built.isNotEmpty()) break
             kotlinx.coroutines.delay(waitMs)
             built = com.metrolist.music.playback.ForYouRecommender.build(database, hideExplicit)
         }
+        if (Catalog.source != main) return
         if (built.isNotEmpty() || forYou.value == null) forYou.value = built.ifEmpty { null }
-        if (built.isNotEmpty()) saveForYou(built)
+        if (built.isNotEmpty()) saveForYou(main, built)
         renewPreparedRadio()
         // The whole Liked Songs read in the background (for the next covers and dice), not only
         // for those who open the list.
         com.metrolist.music.catalog.LikedSongsSync.start()
     }
 
-    private val forYouFile get() = java.io.File(context.filesDir, "for_you_last.json")
+    private fun forYouFile(main: MetadataSource?) = java.io.File(context.filesDir, "for_you_v2_${main?.name ?: "guest"}.json")
     private val forYouJson = Json { ignoreUnknownKeys = true }
 
-    private fun savedForYou(): List<SpotifyTrack>? = runCatching {
-        forYouJson.decodeFromString<List<SpotifyTrack>>(forYouFile.readText())
+    private fun savedForYou(main: MetadataSource?): List<SpotifyTrack>? = runCatching {
+        forYouJson.decodeFromString<List<SpotifyTrack>>(forYouFile(main).readText())
     }.getOrNull()?.takeIf { it.isNotEmpty() }
 
-    private fun saveForYou(list: List<SpotifyTrack>) {
-        runCatching { forYouFile.writeText(forYouJson.encodeToString(list)) }
+    private fun saveForYou(main: MetadataSource?, list: List<SpotifyTrack>) {
+        runCatching { forYouFile(main).writeText(forYouJson.encodeToString(list)) }
     }
 
     private suspend fun <T> section(name: String, fallback: T, block: suspend () -> T): T =
@@ -673,7 +684,8 @@ class HomeViewModel @Inject constructor(
 
     private suspend fun load(force: Boolean = false) {
         try {
-            loadSections(force)
+            // Superseding one load must not cancel the account-change collector.
+            coroutineScope { launch { loadSections(force) }.join() }
         } finally {
             isLoading.value = false
             sectionsLoading.value = false
@@ -681,7 +693,29 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    @Volatile private var homeSource: MetadataSource? = null
+    private val sectionJob = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>()
+
     private suspend fun loadSections(force: Boolean = false) = coroutineScope {
+        Catalog.awaitAccounts()
+        val current = coroutineContext[kotlinx.coroutines.Job]
+        sectionJob.getAndSet(current)?.takeIf { it != current }?.cancel()
+        val main = Catalog.source
+        if (main != homeSource) {
+            homeSource = main
+            preparedSession?.close()
+            preparedSession = null
+            forYou.value = null
+            starterPicks.value = null
+            newcomer.value = false
+            spotifyHomeSections.value = null
+            spotifyMixes.value = null
+            homePage.value = null
+            selectedChip.value = null
+            previousHomePage.value = null
+            allLocalItems.value = emptyList()
+            allYtItems.value = emptyList()
+        }
         isLoading.value = true
         sectionsLoading.value = true
         val hideExplicit = context.dataStore.get(HideExplicitKey, false)
@@ -693,20 +727,12 @@ class HomeViewModel @Inject constructor(
         val prefs = context.dataStore.data.first()
         val spotifyEnabled = prefs[EnableSpotifyKey] ?: false
         val spotifyUseForHome = prefs[UseSpotifyHomeKey] ?: false
-        val spotifyHomeOnlyPref = prefs[SpotifyHomeOnlyKey] ?: false
         val spotifyHasToken = (prefs[SpotifyAccessTokenKey] ?: "").isNotEmpty()
-        // The home follows the main account: with VK as the main one, VK's own recommendations lead
-        // it instead of Spotify's feed (the personal rows and "For you" stay either way).
-        val vkMain = (prefs[com.metrolist.music.constants.PrimaryMetadataSourceKey]
-            ?: com.metrolist.music.catalog.Catalog.source?.name) == com.metrolist.music.constants.MetadataSource.VK.name
-        // YouTube Music as the main account: its own home feed, as without any account.
-        val youTubeMain = com.metrolist.music.catalog.Catalog.source == com.metrolist.music.constants.MetadataSource.YOUTUBE
-        val isSpotifyHome = spotifyEnabled && spotifyUseForHome && spotifyHasToken && !vkMain && !youTubeMain
-        val isSpotifyOnly = isSpotifyHome && spotifyHomeOnlyPref
-        // The history-based YouTube rows stay unless the home is set to Spotify only (as before);
-        // YouTube's own feed and its chips only when the home isn't Spotify's.
-        val withYouTube = !isSpotifyOnly
-        youtubeHome.value = !isSpotifyHome
+        val vkMain = main == MetadataSource.VK
+        val isSpotifyHome = main == MetadataSource.SPOTIFY && spotifyEnabled && spotifyUseForHome && spotifyHasToken
+        val withYouTube = main == null
+        val useYouTubeHome = main == null || main == MetadataSource.YOUTUBE
+        youtubeHome.value = useYouTubeHome
 
         // Local play history — always loaded regardless of Spotify mode
         recentlyPlayed.value = database.events().first()
@@ -746,8 +772,8 @@ class HomeViewModel @Inject constructor(
                 }
                 if (!vkLoaded) spotifyHomeSections.value = null
             }
-            // YouTube's feed: the home's own when it isn't Spotify's or VK's, or standing in when they failed.
-            if (!spotifyLoaded && !vkLoaded && !isSpotifyOnly) {
+            // A failed main feed must not promote a secondary account.
+            if (!spotifyLoaded && !vkLoaded && useYouTubeHome) {
                 section("youtubeHome", Unit) {
                     withTimeoutOrNull(SECTION_TIMEOUT_MS) {
                         YouTube.home().onSuccess { page ->
@@ -914,7 +940,7 @@ class HomeViewModel @Inject constructor(
     /** VK as the main account: its "For you" recommendations, as the first row of the home page. */
     private suspend fun loadVkHome(): Boolean {
         val tracks = com.metrolist.music.catalog.VkCatalog.recommendations()
-        if (tracks.isEmpty()) return false
+        if (tracks.isEmpty() || Catalog.source != MetadataSource.VK) return false
         spotifyHomeSections.value = listOf(
             SpotifyHomeSection(title = "vk_recommendations", type = SectionType.TRACKS, tracks = tracks.take(60)),
         )
@@ -965,6 +991,7 @@ class HomeViewModel @Inject constructor(
             }
         }.onFailure { Timber.w(it, "spotifyHome: home failed") }
 
+        if (Catalog.source != MetadataSource.SPOTIFY) return@coroutineScope false
         spotifyHomeSections.value = sections.ifEmpty { null }
         spotifyMixes.value = mixes.values.toList().ifEmpty { null }
         sections.isNotEmpty() || mixes.isNotEmpty()

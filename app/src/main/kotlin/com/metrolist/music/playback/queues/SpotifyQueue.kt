@@ -44,7 +44,10 @@ class SpotifyQueue(
     private val context: Context? = null,
     private val database: MusicDatabase? = null,
     override val preloadItem: MediaMetadata? = null,
+    private val seedOnly: Boolean = false,
 ) : Queue {
+
+    internal val seedId get() = initialTrack.id
 
     companion object {
         private const val RESOLVE_BATCH_SIZE = 10
@@ -100,13 +103,13 @@ class SpotifyQueue(
         val similar = withTimeoutOrNull(RECOMMENDATION_TIMEOUT_MS * 2) {
             runCatching { com.metrolist.music.playback.SimilarArtistsRadio.build(initialTrack) }.getOrNull()
         }.orEmpty()
-        if (similar.size >= MIN_SIMILAR_TRACKS) {
+        if (similar.size >= MIN_SIMILAR_TRACKS || seedOnly && similar.isNotEmpty()) {
             queuedTracks.addAll(similar)
             Timber.d("SpotifyQueue: ${similar.size} similar-artist tracks for '${initialTrack.name}'")
             return
         }
 
-        if (Catalog.isYandexId(initialTrack.id)) {
+        if (seedOnly || Catalog.isYandexId(initialTrack.id)) {
             // The recommendation engine is built on Spotify's taste profile; for a Yandex Music track
             // use the catalog-agnostic queue (artist top tracks + the rest of the album).
             buildFallbackQueue()

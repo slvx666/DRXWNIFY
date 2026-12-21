@@ -364,7 +364,7 @@ fun ExperimentalLyrics(
             val effectivePosition = position + lyricsOffset
             
             val initialActiveIndices = findActiveLineIndices(lines, effectivePosition)
-            val scrollActiveIndicesRaw = findActiveLineIndices(lines, effectivePosition + (if (hasWordTimings) 0L else 250L))
+            val scrollActiveIndicesRaw = if (hasWordTimings) initialActiveIndices else findActiveLineIndices(lines, effectivePosition + 250L)
             
             val scrollActiveIndices = scrollActiveIndicesRaw.toMutableSet()
             for (i in scrollActiveIndicesRaw) {
@@ -406,7 +406,7 @@ fun ExperimentalLyrics(
                 !isCurrentTargetStillActive && !anyStillActive && previousScrollActiveIndices.isNotEmpty() -> true
                 
                 // If we don't have a target yet and lines became active
-                scrollTargetIndex == -1 && anyStillActive -> true
+                scrollTargetIndex == -1 -> true
                 
                 // New line started while nothing was active before
                 previousScrollActiveIndices.isEmpty() && anyStillActive && scrollMax > scrollTargetIndex -> true
@@ -416,7 +416,8 @@ fun ExperimentalLyrics(
 
             if (shouldScroll) {
                 val targetToScroll = when {
-                    isSeeking -> scrollMax
+                    isSeeking || scrollTargetIndex == -1 -> if (anyStillActive) scrollMax else
+                        lines.indexOfLast { it.time <= effectivePosition && !it.isBackground }.coerceAtLeast(0)
                     !isCurrentTargetStillActive && anyStillActive -> scrollMax
                     !isCurrentTargetStillActive && !anyStillActive -> {
                         (lastMainMaxSeen + 1 until lines.size).firstOrNull {
@@ -430,7 +431,9 @@ fun ExperimentalLyrics(
                 }
             }
             
-            if (scrollMax > lastMainMaxSeen && scrollMax != -1) {
+            if (isSeeking) {
+                lastMainMaxSeen = scrollTargetIndex
+            } else if (scrollMax > lastMainMaxSeen && scrollMax != -1) {
                 lastMainMaxSeen = scrollMax
             }
             
@@ -476,13 +479,8 @@ fun ExperimentalLyrics(
     val itemHeights = remember(lyrics, mergedLyricsList) { mutableStateMapOf<Int, Int>() }
     var isInitialLayout by remember(lyrics, mergedLyricsList) { mutableStateOf(true) }
 
-    val activeListIndex by remember(mergedLyricsList, deferredCurrentLineIndex) {
-        derivedStateOf {
-            mergedLyricsList.indexOfFirst { 
-                (it is LyricsListItem.Line && it.index == deferredCurrentLineIndex) ||
-                (it is LyricsListItem.Indicator && it.afterLineIndex == deferredCurrentLineIndex)
-            }.coerceAtLeast(0)
-        }
+    val activeListIndex = remember(mergedLyricsList, deferredCurrentLineIndex) {
+        mergedLyricsList.anchorForLine(deferredCurrentLineIndex)
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -785,7 +783,7 @@ fun ExperimentalLyrics(
                 var target = scrollTargetIndex
                 if (target == -1) target = findActiveLineIndices(lines, currentPositionState + (currentSong?.song?.lyricsOffset ?: 0)).maxOrNull() ?: -1
                 if (target != -1) {
-                    val listIdx = mergedLyricsList.indexOfFirst { it is LyricsListItem.Line && it.index == target }.coerceAtLeast(0)
+                    val listIdx = mergedLyricsList.anchorForLine(target)
                     userManualOffset += (positions[listIdx] ?: 0f)
                     deferredCurrentLineIndex = target
                     scrollTargetIndex = target

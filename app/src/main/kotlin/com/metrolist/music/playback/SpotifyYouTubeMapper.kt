@@ -265,9 +265,7 @@ class SpotifyYouTubeMapper(
         // In the quality mode only a hand-picked upload is played as is: otherwise the engine
         // decides at play time, so a better source (VK, lossless) is not skipped for a cached video.
         val known = track.id.takeIf { com.metrolist.music.catalog.YtmCatalog.isVideoId(it) && ResolverPreferences.youtubeEnabled }
-            ?: memoryCache[track.id]
-                ?.takeIf { it.isManualOverride || ResolverPreferences.pickMode == com.metrolist.music.constants.SourcePickMode.SPEED }
-                ?.youtubeId
+            ?: memoryCache[track.id]?.takeIf { it.isManualOverride }?.youtubeId
         val id = known ?: FallbackIds.of(track.id)
         SpotifyMetadataRegistry.register(id, track)
         return buildMediaMetadata(

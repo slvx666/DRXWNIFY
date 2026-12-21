@@ -78,10 +78,12 @@ object FallbackIds {
     const val PREFIX = "mfb:"
     const val LEGACY_QOBUZ_PREFIX = "qbzfb:"
 
+    private val spotifyTrack = Regex("spotify:([A-Za-z0-9]{22})")
+
     fun of(catalogTrackId: String): String = PREFIX + catalogTrackId
 
     fun isFallbackId(mediaId: String?): Boolean =
-        mediaId != null && (mediaId.startsWith(PREFIX) || mediaId.startsWith(LEGACY_QOBUZ_PREFIX))
+        mediaId != null && (mediaId.startsWith(PREFIX) || mediaId.startsWith(LEGACY_QOBUZ_PREFIX) || spotifyTrack.matches(mediaId))
 
     fun isLegacyQobuz(mediaId: String): Boolean = mediaId.startsWith(LEGACY_QOBUZ_PREFIX)
 
@@ -89,7 +91,7 @@ object FallbackIds {
     fun catalogIdOf(mediaId: String): String? = when {
         mediaId.startsWith(PREFIX) -> mediaId.removePrefix(PREFIX)
         mediaId.startsWith(LEGACY_QOBUZ_PREFIX) -> mediaId.removePrefix(LEGACY_QOBUZ_PREFIX)
-        else -> null
+        else -> spotifyTrack.matchEntire(mediaId)?.groupValues?.get(1)
     }
 }
 
@@ -166,6 +168,9 @@ interface AudioProvider {
 
     /** False when the provider is enabled but cannot work yet (e.g. VK without a login). */
     fun isReady(): Boolean = true
+
+    /** False when direct playback works but free-text search still needs configuration. */
+    fun isFreeSearchReady(): Boolean = isReady()
 
     suspend fun search(query: AudioQuery): ProviderMatch?
 

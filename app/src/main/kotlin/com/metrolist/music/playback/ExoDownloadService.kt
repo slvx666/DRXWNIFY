@@ -54,7 +54,7 @@ class ExoDownloadService : DownloadService(
         Notification.Builder.recoverBuilder(
             this, downloadUtil.downloadNotificationHelper.buildProgressNotification(
                 this,
-                R.drawable.download,
+                R.drawable.ic_stat_dx,
                 null,
                 if (downloads.size == 1) Util.fromUtf8Bytes(downloads[0].request.data)
                 else resources.getQuantityString(R.plurals.n_song, downloads.size, downloads.size),
@@ -93,7 +93,7 @@ class ExoDownloadService : DownloadService(
             if (download.state == Download.STATE_FAILED) {
                 val notification = notificationHelper.buildDownloadFailedNotification(
                     context,
-                    R.drawable.error,
+                    R.drawable.ic_stat_dx,
                     null,
                     Util.fromUtf8Bytes(download.request.data)
                 )

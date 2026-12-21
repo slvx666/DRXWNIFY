@@ -223,27 +223,55 @@ object VkCatalog {
 
     private val libraryMutex = Mutex()
 
+    private data class LibrarySnapshot(val at: Long, val total: Int, val tracks: List<VkTrack>) {
+        // Keep the unfiltered read. Restoring one exclusion does not force another page fetch.
+        private var filteredAt = -1L
+        private var visible: LibrarySnapshot? = null
+
+        @Synchronized
+        fun filtered(): LibrarySnapshot {
+            if (VkExclusions.entries.value.isEmpty()) return this
+            val revision = VkExclusions.revision
+            if (filteredAt == revision) visible?.let { return it }
+            val kept = tracks.filterNot { VkExclusions.contains(trackId(it.fullId)) }
+            // Preserve a gap if VK returned a partial page. A partial read must not count as complete.
+            return LibrarySnapshot(at, (total - (tracks.size - kept.size)).coerceAtLeast(kept.size), kept)
+                .also { filteredAt = revision; visible = it }
+        }
+    }
+
     @Volatile
-    private var myTracksCache: Pair<Long, List<VkTrack>>? = null
+    private var myTracksCache: LibrarySnapshot? = null
 
     @Volatile
     private var myPlaylistsCache: Pair<Long, List<VkPlaylist>>? = null
 
-    suspend fun myTracks(force: Boolean = false): List<VkTrack> = libraryMutex.withLock {
-        myTracksCache?.takeIf { !force && System.currentTimeMillis() - it.first < LIBRARY_TTL_MS }?.let { return it.second }
-        val list = provider?.myTrackList().orEmpty()
-        myTracksCache = System.currentTimeMillis() to list
-        list
+    suspend fun myTracks(force: Boolean = false): List<VkTrack> = librarySnapshot(force).tracks
+
+    private suspend fun librarySnapshot(force: Boolean = false): LibrarySnapshot = libraryMutex.withLock {
+        myTracksCache?.takeIf { !force && System.currentTimeMillis() - it.at < LIBRARY_TTL_MS }?.let { return it.filtered() }
+        val session = VkExclusions.session
+        val (total, tracks) = checkNotNull(provider) { "VK account unavailable" }.myTrackList()
+        val snapshot = LibrarySnapshot(System.currentTimeMillis(), total, tracks)
+        synchronized(VkExclusions) {
+            check(session == VkExclusions.session && !VkExclusions.restoring) { "VK account changed" }
+            myTracksCache = snapshot
+        }
+        snapshot.filtered()
     }
 
     private suspend fun myPlaylists(): List<VkPlaylist> {
         myPlaylistsCache?.takeIf { System.currentTimeMillis() - it.first < LIBRARY_TTL_MS }?.let { return it.second }
+        val session = VkExclusions.session
         val list = com.metrolist.music.resolver.VkMusic.myPlaylists().getOrThrow()
-        myPlaylistsCache = System.currentTimeMillis() to list
+        synchronized(VkExclusions) {
+            check(session == VkExclusions.session && !VkExclusions.restoring) { "VK account changed" }
+            myPlaylistsCache = System.currentTimeMillis() to list
+        }
         return list
     }
 
-    private fun likedCount(): Int = myTracksCache?.second?.size ?: 0
+    private fun likedCount(): Int = myTracksCache?.filtered()?.total ?: 0
 
     fun invalidate() {
         myTracksCache = null
@@ -252,10 +280,10 @@ object VkCatalog {
     }
 
     suspend fun likedSongs(limit: Int, offset: Int): Result<SpotifyPaging<SpotifySavedTrack>> = runCatching {
-        val all = myTracks()
+        val snapshot = librarySnapshot()
         SpotifyPaging(
-            items = all.drop(offset).take(limit).map { SpotifySavedTrack(track = trackOf(it)) },
-            total = all.size,
+            items = snapshot.tracks.asSequence().drop(offset).take(limit).map { SpotifySavedTrack(track = trackOf(it)) }.toList(),
+            total = snapshot.total,
             limit = limit,
             offset = offset,
         )

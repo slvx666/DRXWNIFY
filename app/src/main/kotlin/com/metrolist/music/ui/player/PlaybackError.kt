@@ -85,6 +85,8 @@ fun PlaybackError(
         problems?.failure == AudioDiagnostics.FailureKind.ALL_SOURCES_DISABLED ->
             Explanation(R.string.playback_err_all_disabled_title, R.string.playback_err_all_disabled,
                 action = R.string.playback_action_sources, actionRoute = ROUTE_SOURCES)
+        problems?.failure == AudioDiagnostics.FailureKind.TEMPORARILY_UNAVAILABLE ->
+            Explanation(R.string.playback_err_sources_timeout_title, R.string.playback_err_sources_timeout)
         problems?.youtubeRestricted == true || (problems == null && rawRestricted) ->
             withFix(Explanation(R.string.playback_err_yt_restricted_title, R.string.playback_err_yt_restricted), restricted = true)
         problems?.youtubeUnreachable == true && problems.failure != null ->

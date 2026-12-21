@@ -17,6 +17,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -503,12 +504,20 @@ fun NavGraphBuilder.navigationBuilder(
         com.metrolist.music.ui.screens.settings.MessagesSettings(navController)
     }
 
+    composable("settings/nearby") {
+        com.metrolist.music.ui.screens.settings.NearbySettings(navController)
+    }
+
     composable("settings/backup_restore") {
         BackupAndRestore(navController)
     }
 
     composable("settings/integrations") {
         IntegrationScreen(navController)
+    }
+
+    composable("settings/integrations/lastfm") {
+        com.metrolist.music.ui.screens.settings.integrations.LastFMSettings(navController)
     }
 
     composable("settings/integrations/discord") {

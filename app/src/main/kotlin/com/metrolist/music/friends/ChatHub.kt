@@ -879,7 +879,8 @@ object ChatHub {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val n = NotificationCompat.Builder(app, CHANNEL)
-            .setSmallIcon(R.drawable.small_icon)
+            .setSmallIcon(R.drawable.ic_stat_dx)
+            .also { com.metrolist.music.utils.NotificationBranding.brand(it, app, withLogo = false) }
             .setStyle(style)
             .setContentIntent(open)
             .setAutoCancel(true)
